@@ -232,6 +232,14 @@ number:
   max_value: 23
   step: 1
   poll_interval: 5min
+# Run the weekly program only every N weeks (1 = every week).
+- platform: rego1000
+  name: Extra hot water week interval
+  rego_variable: $XDHW_WEEKPROGRAM_WEEK
+  min_value: 1
+  max_value: 4
+  step: 1
+  poll_interval: 5min
 # Controller clock. Ours had drifted 9.5 h, which shifts every timed program;
 # writing these numbers (e.g. from a daily Home Assistant automation) sets it.
 - platform: rego1000
