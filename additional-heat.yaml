@@ -19,6 +19,12 @@
 #     ours was 9.0 kW). On our unit 3.0 kW limited the heater to the first step.
 #   * The numbers and the switch below could be written without admin access on v3.6.
 #   * HW_ADDITIONAL_RELAY_x / TRIAC_x always read 0 and do not reflect the outputs.
+#   * After the outdoor temperature limit has blocked the heater, the block stays for
+#     ADDITIONAL_BLOCK_HIGH_T2_TIME minutes once it is cold enough again (menu "additional heat start delay
+#     after high outdoor temperature", factory 30 min). Changing the limit restarted this delay on our unit.
+#     The normal start delay (ADDITIONAL_DELAY_TIME) counts at the same time. Both countdowns are exposed
+#     below in seconds (ADDITIONAL_BLOCK_HIGH_T2_TIMER, TILLSKOTT_START_TIMER), so you can see when the
+#     heater will be allowed to start.
 #
 # Heater power and steps differ between models (e.g. 3/6/9 kW on ours; the installer manual lists 9 kW
 # per heater unit on E14-E17 and allows more than one unit). Check "Additional heat max power" first
@@ -76,6 +82,30 @@ sensor:
     state_class: total_increasing
     accuracy_decimals: 2
     poll_interval: 5min
+  - platform: rego1000
+    name: "Additional heat delay after high outdoor temp"
+    rego_variable: $ADDITIONAL_BLOCK_HIGH_T2_TIME
+    value_factor: 1
+    unit_of_measurement: min
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    poll_interval: 5min
+  - platform: rego1000
+    name: "Additional heat outdoor block timer"
+    rego_variable: $ADDITIONAL_BLOCK_HIGH_T2_TIMER
+    value_factor: 1
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    poll_interval: 60s
+  - platform: rego1000
+    name: "Additional heat start timer"
+    rego_variable: $TILLSKOTT_START_TIMER
+    value_factor: 1
+    unit_of_measurement: s
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    poll_interval: 60s
 
 number:
   - platform: rego1000

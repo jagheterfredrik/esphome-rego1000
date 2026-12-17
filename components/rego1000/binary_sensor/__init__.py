@@ -10,16 +10,18 @@ AUTO_LOAD = ["rego1000", "binary_sensor"]
 rego_ns = cg.esphome_ns.namespace("rego")
 RegoSensor = rego_ns.class_("RegoBinarySensor", binary_sensor.BinarySensor, cg.Component)
 
-CONFIG_SCHEMA = (
+CONFIG_SCHEMA = cv.All(
     binary_sensor.binary_sensor_schema(RegoSensor)
     .extend(
         {
             cv.GenerateID(CONF_CANBUS_ID): cv.use_id(CanbusComponent),
             cv.Exclusive("rego_variable", "rego_can_id"): cv.hex_int,
             cv.Exclusive("rego_listen_can_id", "rego_can_id"): cv.hex_int,
+            cv.Optional("poll_interval", default="10s"): cv.update_interval,
         }
     )
-    .extend(cv.COMPONENT_SCHEMA)
+    .extend(cv.COMPONENT_SCHEMA),
+    cv.has_exactly_one_key("rego_variable", "rego_listen_can_id"),
 )
 
 
@@ -34,3 +36,4 @@ async def to_code(config):
         cg.add(var.set_rego_variable(config["rego_variable"]))
     if "rego_listen_can_id" in config:
         cg.add(var.set_rego_listen_can_id(config["rego_listen_can_id"]))
+    cg.add(var.set_poll_interval(config["poll_interval"]))

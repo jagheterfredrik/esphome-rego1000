@@ -10,7 +10,7 @@ AUTO_LOAD = ["rego1000", "sensor"]
 rego_ns = cg.esphome_ns.namespace("rego")
 RegoSensor = rego_ns.class_("RegoSensor", sensor.Sensor, cg.Component)
 
-CONFIG_SCHEMA = (
+CONFIG_SCHEMA = cv.All(
     sensor.sensor_schema(RegoSensor)
     .extend(
         {
@@ -21,7 +21,8 @@ CONFIG_SCHEMA = (
             cv.Optional("poll_interval", default="10s"): cv.update_interval,
         }
     )
-    .extend(cv.COMPONENT_SCHEMA)
+    .extend(cv.COMPONENT_SCHEMA),
+    cv.has_exactly_one_key("rego_variable", "rego_listen_can_id"),
 )
 
 

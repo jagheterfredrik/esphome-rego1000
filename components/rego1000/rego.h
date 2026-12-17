@@ -54,7 +54,8 @@ public:
     } else if (data.size() == 2) {
         return (int16_t)(data[0] << 8 | data[1]);
     } else if (data.size() == 4) {
-        return (int32_t)(data[0] << 24 | data[1] << 16 | data[2] << 8 | data[3]);
+        // Shift as unsigned: data[0] << 24 into the sign bit is undefined for int
+        return (int32_t)((uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 | (uint32_t)data[2] << 8 | data[3]);
     } else {
         ESP_LOGE(TAG, "Received DLC %zu is invalid. Has to be 1, 2 or 4", data.size());
     }
@@ -62,6 +63,11 @@ public:
   }
 
   void data_recv(const std::vector<uint8_t>& data, uint32_t can_id) override {
+    if (data.size() != 1 && data.size() != 2 && data.size() != 4) {
+      // Ignore the frame: do not publish 0 or remember an invalid length for writes
+      ESP_LOGW(TAG, "Ignoring frame 0x%08X with invalid DLC %zu", (unsigned) can_id, data.size());
+      return;
+    }
     this->inferred_data_len = data.size();
     int value = this->parse_data(data);
     // Multiply in double precision so large counters (e.g. energy) are only
@@ -136,13 +142,13 @@ public:
   }
 
 protected:
-  uint32_t can_recv_id;
-  uint32_t can_poll_id;
-  uint32_t poll_interval;
+  uint32_t can_recv_id{0};
+  uint32_t can_poll_id{0};
+  uint32_t poll_interval{10000};
   uint8_t inferred_data_len = 0;
   bool is_polling = false;
   double value_factor = 1;
-  canbus::Canbus *canbus;
-  canbus::CanbusTrigger *can_trigger;
+  canbus::Canbus *canbus{nullptr};
+  canbus::CanbusTrigger *can_trigger{nullptr};
 };
 }

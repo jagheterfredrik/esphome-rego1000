@@ -103,8 +103,8 @@ The example config also shows how to control things that are normally set on the
   are its daily programs. Times are stored in 15 minute slots (`0x30` = 12:00, `0x35` = 13:15) and `0xD0` means
   the program is off. The pump output itself is broadcast on `0x00044${REGO_CAN_SUFFIX}`.
 * **Extra hot water / thermal disinfection**: `XDHW_TIME` starts extra hot water for N hours,
-  `XDHW_WEEKPROGRAM_DAY` (0 = off, 1 = Monday ... 7 = Sunday) and `XDHW_WEEKPROGRAM_HOUR` schedule the weekly run
-  (stop temperature in `XDHW_WEEKPROGRAM_STOP_TEMP`, 0.1 °C). `ADDITIONAL_ALLOW_XDHW` must be on for the
+  `XDHW_WEEKPROGRAM_DAY` (0 = off, 1 = Monday ... 7 = Sunday) and `XDHW_WEEKPROGRAM_HOUR` schedule the weekly run,
+  `XDHW_WEEKPROGRAM_WEEK` makes it run only every N weeks (stop temperature in `XDHW_WEEKPROGRAM_STOP_TEMP`, 0.1 °C). `ADDITIONAL_ALLOW_XDHW` must be on for the
   electric heater to help reach 60-65 °C; with it off our tank never got above ~47 °C.
 * **Clock**: `DATE_YEAR/MONTH/DAY/DAY_OF_WEEK/HOUR/MIN` are writable. The controller clock can drift a lot
   (ours was 9.5 h behind), which shifts every timed program, so syncing it daily from Home Assistant is worth it.
