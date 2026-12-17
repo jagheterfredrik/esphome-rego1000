@@ -68,8 +68,9 @@ How the Rego 1000 stores the curve (verified on v3.6 against the display and `HE
   extra mixing circuits; writing them does not change the pump's own curve. Writing `*_LOCAL` works
   without admin access.
 
-The example exposes one number per outdoor temperature that shows and sets the actual supply
-temperature; the offset is calculated in ESPHome.
+The package exposes each point's offset as a number (`Heating curve offset KK`), set exactly as on
+the display, and the resulting supply temperature (base line + offset) as a read-only sensor
+(`Heating curve KK`). Changing the left/right ends moves every point; the offsets stay.
 
 To tune the curve, watch `Room sensor contribution` (setpoint minus curve value) over a few days.
 If it is consistently positive at a given outdoor temperature the curve is too low there, if
