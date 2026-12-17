@@ -55,12 +55,13 @@ see [heating-curve.yaml](heating-curve.yaml) (include it as a package) and the d
 [heating-curve-card.yaml](heating-curve-card.yaml) (needs plotly-graph-card).
 
 How the Rego 1000 stores the curve (verified on v3.6 against the display and `HEATING_CURVE_VALUE`):
-* The curve has 11 points (`HEATING_CURVE_NO_OF_POINTS`), every 5 °C from the dimensioning outdoor
-  temperature (`HEATING_CURVE_RIGHT_X_LOCAL`, e.g. -30 °C) up to +20 °C.
+* The curve has `HEATING_CURVE_NO_OF_POINTS` points, every 5 °C from the dimensioning outdoor
+  temperature (`HEATING_CURVE_RIGHT_X_LOCAL`) up to +20 °C: 11 with -30 °C, 12 with -35 °C
+  (seen on v1.12.1).
 * A straight base line runs from `HEATING_CURVE_LEFT_Y_LOCAL` at +20 °C to `HEATING_CURVE_RIGHT_Y_LOCAL`
   at the dimensioning temperature.
-* Each point is the base line **plus an offset** `HEATING_CURVE_Y1_LOCAL` ... `HEATING_CURVE_Y11_LOCAL`
-  (Y1 = coldest point, Y11 = +20 °C). The fine-tuned points on the display are these offsets.
+* Each point is the base line **plus an offset** `HEATING_CURVE_Y1_LOCAL` ... `HEATING_CURVE_Y12_LOCAL`
+  (Y1 = coldest point, the last one = +20 °C). The fine-tuned points on the display are these offsets.
 * The pump interpolates linearly between the points using the attenuated outdoor temperature
   (`GT2_ATTENUATED_TEMP`). `HEATING_SETPOINT` is the curve value plus the room sensor influence.
 * **Use the `*_LOCAL` variables.** The `*_GLOBAL` variants (and `HEATING_CURVE_Y*_GLOBAL`) belong to
