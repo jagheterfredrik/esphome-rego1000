@@ -17,6 +17,13 @@ static constexpr uint32_t SCHED_ID_READBACK = 2;
 static constexpr uint32_t SCHED_ID_INDOOR_TEMP = 3;
 static constexpr uint32_t SCHED_ID_INITIAL_POLL = 4;
 
+// True while can-sniffer.yaml's "mem" command reads the controller's memory. Entities skip their polls then, so
+// the controller can stream the data without also answering polls, whose replies would lose arbitration anyway.
+inline bool &polling_paused() {
+  static bool paused = false;
+  return paused;
+}
+
 class RegoBase : public Component {
 public:
   virtual void setup() override {
@@ -74,6 +81,8 @@ public:
   }
 
   void rego_poll() {
+    if (polling_paused())
+      return;  // a variable dump is running; the next interval polls again
     this->canbus->send_data(this->can_poll_id, true, true, {});
   }
 

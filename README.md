@@ -115,47 +115,77 @@ Other output broadcasts seen on our unit (`0x000XX${REGO_CAN_SUFFIX}`, one byte,
 `0x28` heat carrier pump, `0x2C` heat fluid pump, `0x38` three-way valve, `0x3C` additional heat,
 `0x44` DHW circulation pump, `0x48` compressor, `0x54` cold fluid pump; `0x30`, `0x34`, `0x40`, `0x4C` unknown.
 
-### Finding unknown variables
+### Alarm
+`HW_SUMMARY_ALARM` is the controller's summary alarm output; the example config shows it as the
+`Alarm` binary sensor. On our v1.12.1 unit it went to 1 within 10 s of the room temperature
+disappearing (while the front LED blinked and the buzzer sounded) and back to 0 by itself when the
+room temperature returned.
+
+There is no variable with an alarm code or text, and the alarm/information logs stay inside the
+controller (the display is part of it, so browsing the logs sends nothing on the bus). A full
+variable scan before and during that room sensor alarm showed what else changes, which tells you
+the cause:
+* `GT5_STATUS` and `GT5_ANSLUTEN` (connected) 1 -> 0, `GT5_TEMP` -52.0: each `GTx_STATUS` is 1 while
+  that sensor is OK, so a sensor alarm shows which sensor it is.
+* `HW_ROOM_LED_MODE` 1 -> 4 (alarm LED blinking), `LARMSUMMER_DELAY_TIMER` counted down to 0 before
+  the buzzer started (`BUZZER_*` variables set when it may sound).
+* `RTU800B_CONNECTED` 6 -> 0 (room unit).
+
+The other alarm flags (`COMPRESSOR_ALARM`, `ADDITIONAL_ALARM`, `HW_EL_VVB_ALARM`, ...) are named per cause
+but were not seen set here. Clearing the information log, from the display or by writing
+`RESET_LARMINFO`, made our v1.12.1 controller restart about 9 s later.
+
+### Finding unknown variables (CAN sniffer)
 Settings changed on the display are not sent over this CAN bus, but the controller answers polls for every
 variable, so you can find a setting by reading all variables before and after changing it on the display.
-Add this to your config, enable `CAN sniffer`, press `Scan variables`, record `esphome logs`, change the setting,
-repeat and diff the replies (reply id `0x0C003FE0 | var << 14`). Set the last index to the highest variable
-in your `rego1000-<version>.yaml`.
+`can-sniffer.yaml` and `tools/cansniff.py` (Python 3, standard library only) do this. The example config
+includes the package (it needs `web_server:`). It adds a `CAN sniffer` switch (logs bus frames, off after
+boot) and a `CAN command` text that sends a frame, both disabled by default in Home Assistant.
+The script drives both over the web server:
 
-```yaml
-canbus:
-  - platform: esp32_can
-    # ... id: can0 etc.
-    on_frame:
-      - can_id: 0
-        can_id_mask: 0
-        use_extended_id: true
-        then:
-          - lambda: |-
-              if (id(can_sniff).state)
-                ESP_LOGI("cansniff", "%08X rtr=%d %s", (unsigned) can_id,
-                         (int) remote_transmission_request, format_hex_pretty(x).c_str());
-globals:
-  - id: scan_idx
-    type: int
-    initial_value: '-1'
-interval:
-  - interval: 60ms
-    then:
-      - lambda: |-
-          if (id(scan_idx) < 0) return;
-          if (id(scan_idx) > 0x0AC5) { ESP_LOGI("cansniff", "SCAN DONE"); id(scan_idx) = -1; return; }
-          id(can0)->send_data(((uint32_t) id(scan_idx) << 14) | 0x04003FE0, true, true, std::vector<uint8_t>());
-          id(scan_idx)++;
-switch:
-  - platform: template
-    name: CAN sniffer
-    id: can_sniff
-    optimistic: true
-    restore_mode: ALWAYS_OFF
-button:
-  - platform: template
-    name: Scan variables
-    on_press:
-      - lambda: 'ESP_LOGI("cansniff", "SCAN START"); id(scan_idx) = 0;'
+```bash
+# read every variable, change the setting on the display, read again, compare
+python3 tools/cansniff.py scan heatpump-logger.local --vars rego1000-v3.14.0.yaml -o before.json
+python3 tools/cansniff.py scan heatpump-logger.local --vars rego1000-v3.14.0.yaml -o after.json
+python3 tools/cansniff.py diff before.json after.json --ignore 'TEMP|TIMER'
+
+# read or write single variables (write reads first, shows the old value and asks)
+python3 tools/cansniff.py read heatpump-logger.local HW_SUMMARY_ALARM --vars rego1000-v3.14.0.yaml
+python3 tools/cansniff.py write heatpump-logger.local ROOM_DIAL_RANGE 3 --vars rego1000-v3.14.0.yaml
+
+# record the bus: the first 2 minutes are the baseline, after that only new CAN IDs are shown
+python3 tools/cansniff.py record heatpump-logger.local --vars rego1000-v3.14.0.yaml -o recordings/test.jsonl
+python3 tools/cansniff.py report recordings/test.jsonl --vars rego1000-v3.14.0.yaml
 ```
+
+Writes go straight to the controller, and some variables start actions rather than store a value
+(see `RESET_LARMINFO` above), so check what a variable does before writing it.
+
+### Dumping the variable table
+Variable indexes differ between firmware versions, so each version has a `rego1000-<version>-variables.txt` list and
+a `rego1000-<version>.yaml` with one substitution per variable. To make them for your version, flash a config with
+the CAN sniffer package (`rego1000.yaml` includes it) and `web_server:`, then run:
+
+```sh
+python3 tools/cansniff.py dump <device IP> --version 3.14.0
+```
+
+It reads the table through the sniffer, checks it and writes both files to the repository. A new version also needs
+`--suffix`, the last three hex digits of the CAN IDs the controller broadcasts its outputs on (`270` on v3.x, `260`
+on v1.12.1). `--raw table.bin` also saves the raw bytes, and `--from-raw table.bin` parses them again without the
+device.
+
+How it works: the tool first sends an RTR to `0x01FD7FE0` (index `0x7F5`). The controller answers it with the table size and record count only (v1.12.1: 58370
+bytes, 1412 records). The tool then reads the table with the sniffer's `mem <ptr> <len>` command, 2048 bytes at a
+time with a 0.2 s pause (`--chunk`, `--delay`; the controller accepts up to 20000 bytes at once, but long bursts seemed to
+upset it). For each chunk the ESP sets the read pointer and length on `0x01FD3FE0` and sends an RTR to
+`0x01FDBFE0`; the controller streams the bytes on index `0x7F6`, and the table's last frame on `0x7F7`. Each record
+is an 18-byte header (index, 7 unknown bytes, max, min, name length) and the zero-terminated name.
+
+The ESP keeps each chunk in RAM while it arrives, with logging turned down to WARN and the other `rego1000` entities'
+polling paused, then logs it as hex lines with a final `MEM DONE` line that includes the CAN driver's dropped-frame
+count. The tool checks every chunk (all bytes arrived, no dropped frames) and reads it again if not. The package raises
+the `esp32_can` receive queue to 256 frames for these bursts.
+
+`python3 tools/cansniff.py mem <device IP> <ptr> <len> -o out.bin` reads any range the same way, e.g. to look at
+memory past the variable table.
