@@ -1,5 +1,6 @@
 #pragma once
 #include "esphome.h"
+#include "esphome/core/version.h"
 #include <vector>
 
 using namespace esphome;
@@ -16,23 +17,7 @@ static constexpr uint32_t SCHED_ID_READBACK = 2;
 static constexpr uint32_t SCHED_ID_INDOOR_TEMP = 3;
 static constexpr uint32_t SCHED_ID_INITIAL_POLL = 4;
 
-class CanCallbackInterface
-{
-  public:
-  virtual void data_recv(const std::vector<uint8_t>& data, uint32_t can_id) = 0;
-};
-
-class CanCallbackAction : public Action<std::vector<uint8_t>, uint32_t, bool> {
-    CanCallbackInterface *callback;
-public:
-    CanCallbackAction(CanCallbackInterface *callback) : callback(callback) {}
-
-    void play(const std::vector<uint8_t>& data, const uint32_t& can_id, const bool& rtr) override {
-        this->callback->data_recv(data, can_id);
-    }
-};
-
-class RegoBase : public Component, public CanCallbackInterface {
+class RegoBase : public Component {
 public:
   virtual void setup() override {
     this->setup_listening();
@@ -41,35 +26,42 @@ public:
     }
   }
 
+  // Receive the replies (or broadcasts) for this entity. ESPHome 2026.12 removed the canbus trigger class,
+  // so each entity registers a bus callback and filters on its own CAN ID.
   void setup_listening() {
-    this->can_trigger = new canbus::CanbusTrigger(this->canbus, this->can_recv_id, 0x1fffffff, true);
-    auto *automation = new Automation<std::vector<uint8_t>, uint32_t, bool>(this->can_trigger);
-    automation->add_actions({new CanCallbackAction(this)});
-    this->can_trigger->setup();
+#if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 12, 0)
+    this->canbus->add_frame_callback([this](const canbus::CanFrame &frame) {
+      if (frame.use_extended_id && (frame.can_id & 0x1fffffff) == this->can_recv_id)
+        this->data_recv(frame.data, frame.payload_length(), frame.can_id);
+    });
+#else
+    this->canbus->add_callback([this](uint32_t can_id, bool extended_id, bool rtr, const std::vector<uint8_t> &data) {
+      if (extended_id && (can_id & 0x1fffffff) == this->can_recv_id)
+        this->data_recv(data.data(), data.size(), can_id);
+    });
+#endif
   }
 
-  int parse_data(const std::vector<uint8_t>& data) {
-    if (data.size() == 1) {
+  int parse_data(const uint8_t *data, size_t len) {
+    if (len == 1) {
         return (int8_t)data[0];
-    } else if (data.size() == 2) {
+    } else if (len == 2) {
         return (int16_t)(data[0] << 8 | data[1]);
-    } else if (data.size() == 4) {
+    } else if (len == 4) {
         // Shift as unsigned: data[0] << 24 into the sign bit is undefined for int
         return (int32_t)((uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 | (uint32_t)data[2] << 8 | data[3]);
-    } else {
-        ESP_LOGE(TAG, "Received DLC %zu is invalid. Has to be 1, 2 or 4", data.size());
     }
     return 0;
   }
 
-  void data_recv(const std::vector<uint8_t>& data, uint32_t can_id) override {
-    if (data.size() != 1 && data.size() != 2 && data.size() != 4) {
+  void data_recv(const uint8_t *data, size_t len, uint32_t can_id) {
+    if (len != 1 && len != 2 && len != 4) {
       // Ignore the frame: do not publish 0 or remember an invalid length for writes
-      ESP_LOGW(TAG, "Ignoring frame 0x%08X with invalid DLC %zu", (unsigned) can_id, data.size());
+      ESP_LOGW(TAG, "Ignoring frame 0x%08X with invalid DLC %zu", (unsigned) can_id, len);
       return;
     }
-    this->inferred_data_len = data.size();
-    int value = this->parse_data(data);
+    this->inferred_data_len = len;
+    int value = this->parse_data(data, len);
     // Multiply in double precision so large counters (e.g. energy) are only
     // rounded once, when converted to float in publish().
     this->publish((float)((double)value * this->value_factor));
@@ -149,6 +141,5 @@ protected:
   bool is_polling = false;
   double value_factor = 1;
   canbus::Canbus *canbus{nullptr};
-  canbus::CanbusTrigger *can_trigger{nullptr};
 };
 }
