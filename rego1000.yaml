@@ -30,6 +30,11 @@ ota:
 external_components:
   - source: components
 
+# CAN sniffer and command entity for tools/cansniff.py (finding variables, debugging).
+# Idle until its switch is turned on; needs web_server below.
+packages:
+  can_sniffer: !include can-sniffer.yaml
+
 web_server:
 
 canbus:
@@ -161,6 +166,13 @@ binary_sensor:
 - platform: rego1000
   name: "DHW circulation pump"
   rego_listen_can_id: 0x00044${REGO_CAN_SUFFIX}
+# Summary alarm output (the controller's alarm relay), so it should be on while an alarm is
+# active. Only on/off is readable over CAN, not the alarm text or code.
+- platform: rego1000
+  name: "Alarm"
+  rego_variable: $HW_SUMMARY_ALARM
+  device_class: problem
+  poll_interval: 30s
 
 number:
 - platform: rego1000

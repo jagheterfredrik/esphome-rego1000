@@ -115,47 +115,85 @@ Other output broadcasts seen on our unit (`0x000XX${REGO_CAN_SUFFIX}`, one byte,
 `0x28` heat carrier pump, `0x2C` heat fluid pump, `0x38` three-way valve, `0x3C` additional heat,
 `0x44` DHW circulation pump, `0x48` compressor, `0x54` cold fluid pump; `0x30`, `0x34`, `0x40`, `0x4C` unknown.
 
-### Finding unknown variables
+### Alarm
+`HW_SUMMARY_ALARM` is the controller's summary alarm output; the example config shows it as the
+`Alarm` binary sensor. On our v1.12.1 unit it went to 1 within 10 s of the room temperature
+disappearing (while the front LED blinked and the buzzer sounded) and back to 0 by itself when the
+room temperature returned.
+
+There is no variable with an alarm code or text, and the alarm/information logs stay inside the
+controller (the display is part of it, so browsing the logs sends nothing on the bus). A full
+variable scan before and during that room sensor alarm showed what else changes, which tells you
+the cause:
+* `GT5_STATUS` and `GT5_ANSLUTEN` (connected) 1 -> 0, `GT5_TEMP` -52.0: each `GTx_STATUS` is 1 while
+  that sensor is OK, so a sensor alarm shows which sensor it is.
+* `HW_ROOM_LED_MODE` 1 -> 4 (alarm LED blinking), `LARMSUMMER_DELAY_TIMER` counted down to 0 before
+  the buzzer started (`BUZZER_*` variables set when it may sound).
+* `RTU800B_CONNECTED` 6 -> 0 (room unit).
+
+The other alarm flags (`COMPRESSOR_ALARM`, `ADDITIONAL_ALARM`, `HW_EL_VVB_ALARM`, ...) are named per cause
+but were not seen set here. Clearing the information log, from the display or by writing
+`RESET_LARMINFO`, made our v1.12.1 controller restart about 9 s later.
+
+### Finding unknown variables (CAN sniffer)
 Settings changed on the display are not sent over this CAN bus, but the controller answers polls for every
 variable, so you can find a setting by reading all variables before and after changing it on the display.
-Add this to your config, enable `CAN sniffer`, press `Scan variables`, record `esphome logs`, change the setting,
-repeat and diff the replies (reply id `0x0C003FE0 | var << 14`). Set the last index to the highest variable
-in your `rego1000-<version>.yaml`.
+`can-sniffer.yaml` and `tools/cansniff.py` (Python 3, standard library only) do this. The example config
+includes the package (it needs `web_server:`). It adds a `CAN sniffer` switch (logs bus frames, off after
+boot) and a `CAN command` text that sends a frame, both disabled by default in Home Assistant.
+The script drives both over the web server:
+
+```bash
+# read every variable, change the setting on the display, read again, compare
+python3 tools/cansniff.py scan heatpump-logger.local --vars rego1000-v3.14.0.yaml -o before.json
+python3 tools/cansniff.py scan heatpump-logger.local --vars rego1000-v3.14.0.yaml -o after.json
+python3 tools/cansniff.py diff before.json after.json --ignore 'TEMP|TIMER'
+
+# read or write single variables (write reads first, shows the old value and asks)
+python3 tools/cansniff.py read heatpump-logger.local HW_SUMMARY_ALARM --vars rego1000-v3.14.0.yaml
+python3 tools/cansniff.py write heatpump-logger.local ROOM_DIAL_RANGE 3 --vars rego1000-v3.14.0.yaml
+
+# record the bus: the first 2 minutes are the baseline, after that only new CAN IDs are shown
+python3 tools/cansniff.py record heatpump-logger.local --vars rego1000-v3.14.0.yaml -o recordings/test.jsonl
+python3 tools/cansniff.py report recordings/test.jsonl --vars rego1000-v3.14.0.yaml
+```
+
+Writes go straight to the controller, and some variables start actions rather than store a value
+(see `RESET_LARMINFO` above), so check what a variable does before writing it.
+
+### Dumping the variable table
+Variable indexes differ between firmware versions, so each version has a `rego1000-<version>-variables.txt` list and
+a `rego1000-<version>.yaml` with one substitution per variable. To make them for your version, add the dump button
+to your config (the logger level must be `INFO` or more verbose, and `web_server:` lets the script press it):
 
 ```yaml
-canbus:
-  - platform: esp32_can
-    # ... id: can0 etc.
-    on_frame:
-      - can_id: 0
-        can_id_mask: 0
-        use_extended_id: true
-        then:
-          - lambda: |-
-              if (id(can_sniff).state)
-                ESP_LOGI("cansniff", "%08X rtr=%d %s", (unsigned) can_id,
-                         (int) remote_transmission_request, format_hex_pretty(x).c_str());
-globals:
-  - id: scan_idx
-    type: int
-    initial_value: '-1'
-interval:
-  - interval: 60ms
-    then:
-      - lambda: |-
-          if (id(scan_idx) < 0) return;
-          if (id(scan_idx) > 0x0AC5) { ESP_LOGI("cansniff", "SCAN DONE"); id(scan_idx) = -1; return; }
-          id(can0)->send_data(((uint32_t) id(scan_idx) << 14) | 0x04003FE0, true, true, std::vector<uint8_t>());
-          id(scan_idx)++;
-switch:
-  - platform: template
-    name: CAN sniffer
-    id: can_sniff
-    optimistic: true
-    restore_mode: ALWAYS_OFF
 button:
-  - platform: template
-    name: Scan variables
-    on_press:
-      - lambda: 'ESP_LOGI("cansniff", "SCAN START"); id(scan_idx) = 0;'
+  - platform: rego1000
+    name: Dump variable table
 ```
+
+Flash it, then run the script with your Rego's firmware version:
+
+```sh
+python3 tools/dump_variables.py rego1000-v3.14.0.yaml --device <device IP> --version 3.14.0
+```
+
+It streams the device's logs with `esphome logs`, presses the button through the web server, checks that the dump
+is complete and writes both files to the repository. A new version also needs `--suffix`, the last three hex digits
+of the CAN IDs the controller broadcasts its outputs on (`270` on v3.x, `260` on v1.12.1). Without `web_server`,
+pass `--no-press` and press the button in Home Assistant when the script says so. The script needs only Python and
+ESPHome; `--from-log` parses a saved `esphome logs` output instead of a device.
+
+How the dump works: the button first sends an RTR to `0x01FD7FE0` (index `0x7F5`), the request the Husdata H1
+interface uses to read a Rego 800's table. A Rego 1000 answers it with the table size and record count only
+(v1.12.1: 58370 bytes, 1412 records). The button then reads the table in 20000-byte chunks: it sets a read pointer
+on `0x01FD3FE0` and sends an RTR to `0x01FDBFE0` for each chunk. Data arrives on index `0x7F6`, the last frame on
+`0x7F7`. Each record is an 18-byte header (index, 7 unknown bytes, max, min, name length) and the zero-terminated
+name. A full dump takes about 8 seconds.
+
+While a dump runs, the other `rego1000` entities stop polling, so their values in Home Assistant pause until it
+ends; broadcast values keep updating. To avoid dropping frames, the dump parses in RAM, turns logging down to WARN
+until the last frame arrives, and raises the `esp32_can` receive queue to 256 frames unless you set `rx_queue_len`
+yourself. It then logs a summary under the `rego.dump` tag, followed by the variable list a few lines at a time and
+a `DUMP RESULT` line. The summary includes the TWAI driver's `rx_missed` and `rx_overrun` counts for the dump, so
+`dropped: ... none` confirms that no frames were lost.

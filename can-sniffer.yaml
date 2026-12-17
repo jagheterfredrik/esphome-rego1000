@@ -1,0 +1,143 @@
+# CAN sniffer: logs the frames on the bus so unknown traffic can be worked out,
+# e.g. what the display asks the controller for when you open the alarm log.
+#
+# rego1000.yaml includes it as a package. Its switch and text are disabled by default in
+# Home Assistant; tools/cansniff.py reaches them through web_server.
+#
+# It is off after every boot: turn on the "CAN sniffer" switch (or let
+# tools/cansniff.py do it). Each frame is logged at INFO with the tag "cansniff":
+#   [cansniff] 0C0A4260 D 2 01 2C      (CAN ID, D=data / R=remote request, length, bytes)
+# A frame that repeats an ID's last frame within 30 s is not logged again, which keeps
+# the periodic broadcasts down to one line every 30 s per ID. The driver's missed-frame
+# counters are logged every 10 s while sniffing.
+#
+# If the status line reports missed frames, give the canbus more room
+# (rx_queue_len: 256 on your esp32_can entry; the default is 5 frames).
+#
+# Needs ESPHome 2026.11 or later (canbus add_frame_callback) and a canbus with id can0.
+
+switch:
+  - platform: template
+    name: "CAN sniffer"
+    id: can_sniffer
+    icon: mdi:magnify-scan
+    disabled_by_default: true
+    entity_category: diagnostic
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+
+globals:
+  # Log every frame, repeats included, until this millis() value (set by each command)
+  - id: can_sniffer_verbose_until
+    type: uint32_t
+    initial_value: "0"
+
+# Sends a frame on the bus. tools/cansniff.py read/write/send/scan use it; you can
+# also type into it by hand. Commands (IDs and bytes in hex, IDs are 29-bit extended):
+#   send 0C003FE0 01 2C      data frame with the given bytes (0-8)
+#   rtr 04003FE0             remote request (Rego variable read), optional DLC after the ID
+# The frame is logged as "TX ..." and the next 3 s of bus traffic is logged in full.
+# Anything sent here goes straight to the heat pump: a wrong write can change settings.
+text:
+  - platform: template
+    name: "CAN command"
+    id: can_command
+    icon: mdi:console-line
+    disabled_by_default: true
+    entity_category: diagnostic
+    mode: text
+    max_length: 64
+    optimistic: false
+    set_action:
+      - lambda: |-
+          char op[8] = {0};
+          unsigned int can_id = 0;
+          int consumed = 0;
+          if (sscanf(x.c_str(), "%7s %x%n", op, &can_id, &consumed) < 2 || can_id > 0x1fffffff) {
+            ESP_LOGW("cansniff", "Bad command '%s' (expected 'send <id> [bytes]' or 'rtr <id> [dlc]')", x.c_str());
+            return;
+          }
+          std::vector<uint8_t> data;
+          const char *rest = x.c_str() + consumed;
+          unsigned int v;
+          int n;
+          while (sscanf(rest, "%x%n", &v, &n) == 1 && data.size() < 8) {
+            data.push_back((uint8_t) v);
+            rest += n;
+          }
+          const bool rtr = strcmp(op, "rtr") == 0;
+          if (!rtr && strcmp(op, "send") != 0) {
+            ESP_LOGW("cansniff", "Unknown command '%s'", op);
+            return;
+          }
+          canbus::CanFrame f{};
+          f.use_extended_id = true;
+          f.remote_transmission_request = rtr;
+          f.can_id = can_id;
+          if (rtr) {
+            f.can_data_length_code = data.empty() ? 0 : std::min<uint8_t>(data[0], 8);
+          } else {
+            f.can_data_length_code = data.size();
+            memcpy(f.data, data.data(), data.size());
+          }
+          id(can_sniffer_verbose_until) = millis() + 3000;
+          auto err = id(can0)->send_data(f);
+          char hex[3 * 8 + 1];
+          char *p = hex;
+          for (uint8_t i = 0; !rtr && i < data.size(); i++)
+            p += sprintf(p, " %02X", data[i]);
+          *p = 0;
+          ESP_LOGI("cansniff", "TX %08X %c %u%s%s", can_id, rtr ? 'R' : 'D', f.can_data_length_code, hex,
+                   err == canbus::ERROR_OK ? "" : " FAILED");
+
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          struct Last { uint8_t len; bool rtr; uint8_t data[8]; uint32_t at; };
+          static std::map<uint32_t, Last> *last = new std::map<uint32_t, Last>();
+          id(can0)->add_frame_callback([](const canbus::CanFrame &f) {
+            if (!id(can_sniffer).state)
+              return;
+            const uint32_t now = millis();
+            const uint8_t len = f.payload_length();
+            const uint32_t key = (f.can_id & 0x1fffffff) | (f.use_extended_id ? 0x80000000u : 0);
+            auto it = last->find(key);
+            if (it != last->end()) {
+              Last &l = it->second;
+              if (l.len == len && l.rtr == f.remote_transmission_request && memcmp(l.data, f.data, len) == 0 &&
+                  now - l.at < 30000 && (int32_t) (now - id(can_sniffer_verbose_until)) >= 0)
+                return;
+            } else if (last->size() >= 1024) {
+              last->clear();  // bounded memory; a cleared ID is simply logged again
+            }
+            Last &l = (*last)[key];
+            l.len = len;
+            l.rtr = f.remote_transmission_request;
+            memcpy(l.data, f.data, len);
+            l.at = now;
+
+            char hex[3 * 8 + 1];
+            char *p = hex;
+            // A remote request carries a length but no bytes: don't print the stale buffer
+            for (uint8_t i = 0; i < len && !f.remote_transmission_request; i++)
+              p += sprintf(p, " %02X", f.data[i]);
+            *p = 0;
+            ESP_LOGI("cansniff", "%0*X %c %u%s", f.use_extended_id ? 8 : 3, (unsigned) (f.can_id & 0x1fffffff),
+                     f.remote_transmission_request ? 'R' : 'D', len, hex);
+          });
+
+interval:
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            switch.is_on: can_sniffer
+          then:
+            - lambda: |-
+                auto s = id(can0)->get_status();
+                ESP_LOGI("cansniff", "status missed=%d overrun=%d bus_off=%d rx_err=%u",
+                         s.rx_missed_count == canbus::CAN_STATUS_UNSET ? -1 : (int) s.rx_missed_count,
+                         s.rx_overrun_count == canbus::CAN_STATUS_UNSET ? -1 : (int) s.rx_overrun_count,
+                         (int) s.bus_off, s.rx_error_counter);
