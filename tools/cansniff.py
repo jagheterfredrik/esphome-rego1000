@@ -317,59 +317,104 @@ def cmd_scan(args):
         print(f"{len(out)} variables to {args.output}, {missing} without a reply")
 
 
-DUMP_LINE = re.compile(r"\[rego\.dump(?::\d+)?\]:\s?(.*)$")
-DUMP_VAR = re.compile(r"^0x([0-9A-Fa-f]{4}): (\S+)$")
-DUMP_RESULT = re.compile(r"^DUMP RESULT ok=(\d) records=(\d+) expected=(-?\d+)$")
+MEM_LINE = re.compile(r"^MEM ([0-9A-F]{8}) ([0-9A-F]+)$")
+MEM_DONE = re.compile(r"^MEM DONE ptr=([0-9A-F]+) len=(\d+) got=(\d+) end=(\d) missed=(-?\d+)$")
 SUFFIX_LINE = re.compile(r'^\s*REGO_CAN_SUFFIX:\s*"?([0-9A-Fa-f]+)"?\s*$', re.M)
+DUMP_INFO_IDX, DUMP_HDR_LEN = 0x7F5, 18
 
 
-class DumpParser:
-    """Collects the dump button's log output (rego.dump tag)."""
-
-    def __init__(self):
-        self.in_list = False
-        self.variables = []
-        self.result = None
-        self.summary = []
-
-    def feed(self, line):
-        """Returns True once the DUMP RESULT line has been seen."""
-        m = DUMP_LINE.search(ANSI_RE.sub("", line).rstrip())
-        if not m:
-            return False
-        text = m.group(1).strip()
-        if text == "DUMP LIST BEGIN":
-            self.in_list, self.variables = True, []
-        elif text == "DUMP LIST END":
-            self.in_list = False
-        elif self.in_list:
-            v = DUMP_VAR.match(text)
-            if v:
-                self.variables.append((int(v.group(1), 16), v.group(2)))
-        elif DUMP_RESULT.match(text):
-            ok, records, expected = DUMP_RESULT.match(text).groups()
-            self.result = (ok == "1", int(records), int(expected))
-            return True
+def read_mem_chunk(bus, ptr, n, tries=3, timeout=10.0):
+    """One "mem" command: returns (bytes, end) where end means the controller sent the table's last frame."""
+    problem = None
+    for attempt in range(tries):
+        if attempt:
+            print(f"  retrying {ptr:#x}: {problem}", file=sys.stderr, flush=True)
+            time.sleep(1)
+        bus.drain()
+        bus.command(f"mem {ptr:X} {n:X}")
+        lines, done = {}, None
+        for item in bus.events(timeout):
+            if item[0] != "msg":
+                continue
+            if m := MEM_LINE.match(item[1]):
+                lines[int(m.group(1), 16)] = bytes.fromhex(m.group(2))
+            elif m := MEM_DONE.match(item[1]):
+                done = m
+                break
+            elif item[1].startswith("Bad command") or "already running" in item[1]:
+                raise SystemExit(f"ESP: {item[1]} (is can-sniffer.yaml up to date on the ESP?)")
+        if done is None:
+            problem = "no MEM DONE line"
+            continue
+        got, end, missed = int(done.group(3)), done.group(4) == "1", int(done.group(5))
+        data, at = bytearray(), ptr
+        while at in lines:
+            data += lines[at]
+            at += len(lines[at])
+        if len(data) != got:
+            problem = f"{len(data)} of {got} bytes reached this computer (log lines lost)"
+        elif missed > 0:
+            problem = f"the ESP's CAN driver dropped {missed} frames"
+        elif got < n and not end:
+            problem = f"only {got} of {n} bytes and no end-of-table frame"
         else:
-            print(f"  {text}", file=sys.stderr, flush=True)
-        return False
+            return bytes(data), end
+    raise SystemExit(f"memory read at {ptr:#x} failed {tries} times: {problem}")
 
-    def problems(self):
-        if self.result is None:
-            return ["no DUMP RESULT line: the dump did not finish, or the button firmware is older than this tool"]
-        ok, records, expected = self.result
-        out = []
-        if not ok:
-            out.append("the device reported the dump as failed (see the summary above)")
-        if len(self.variables) != records:
-            out.append(f"received {len(self.variables)} list lines but the device parsed {records} records "
-                       "(log lines lost on the way?)")
-        if expected >= 0 and records != expected:
-            out.append(f"{records} records, but the controller reported {expected}")
-        indexes = [i for i, _ in self.variables]
-        if len(set(indexes)) != len(indexes):
-            out.append("duplicate variable indexes in the list")
-        return out
+
+def read_mem(bus, ptr, total, chunk, delay, stop_at_end=True):
+    out = bytearray()
+    while len(out) < total:
+        n = min(chunk, total - len(out))
+        data, end = read_mem_chunk(bus, ptr + len(out), n)
+        out += data
+        print(f"  {len(out)}/{total} bytes", file=sys.stderr, flush=True)
+        if (end and stop_at_end) or not data:
+            break
+        time.sleep(delay)
+    return bytes(out)
+
+
+def cmd_mem(args):
+    bus = Bus(args.host, keep_on=args.keep_on)
+    try:
+        data = read_mem(bus, int(args.ptr, 16), int(args.len, 16), args.chunk, args.delay, stop_at_end=False)
+    finally:
+        bus.close()
+    with open(args.output, "wb") as f:
+        f.write(data)
+    print(f"{len(data)} bytes to {args.output}")
+
+
+def table_info(bus):
+    """Size and record count of the variable table: RTR on index 0x7F5, as Husdata's H1 asks."""
+    bus.drain()
+    bus.command(f"rtr {DUMP_INFO_IDX << 14 | 0x3FE0:08X}")
+    for item in bus.events(2):
+        if item[0] != "frame" or item[2]:
+            continue
+        cid, data = item[1], item[3]
+        if (cid & 0x3FFF) == 0x3FE0 and (cid >> 14) & 0xFFF == DUMP_INFO_IDX and (cid >> 26) & 7 not in (1, 3) \
+                and len(data) >= 6:
+            b = bytes(int(x, 16) for x in data)
+            return int.from_bytes(b[0:4], "big"), int.from_bytes(b[4:6], "big")
+    return None
+
+
+def parse_table(data):
+    """Records: idx[2] unknown[7] max[4] min[4] name_length[1], then the zero-terminated name."""
+    out, pos = [], 0
+    while len(data) - pos >= DUMP_HDR_LEN:
+        r = data[pos:]
+        n = r[DUMP_HDR_LEN - 1]
+        if len(r) < DUMP_HDR_LEN + n:
+            break
+        name = r[DUMP_HDR_LEN:DUMP_HDR_LEN + n].rstrip(b"\0")
+        if not name or any(c < 0x20 or c > 0x7E for c in name):
+            raise SystemExit(f"record at byte {pos} does not parse (lost data or a different format)")
+        out.append((int.from_bytes(r[0:2], "big"), name.decode("ascii")))
+        pos += DUMP_HDR_LEN + n
+    return out, len(data) - pos
 
 
 def cmd_dump(args):
@@ -385,51 +430,42 @@ def cmd_dump(args):
                          "the controller broadcasts its outputs on (\"270\" on v3.x, \"260\" on v1.12.1); "
                          "`record` shows them")
 
-    parser = DumpParser()
-    if args.from_log:
-        for line in open(args.from_log, encoding="utf-8", errors="replace"):
-            if parser.feed(line):
-                break
+    info = None
+    if args.from_raw:
+        data = pathlib.Path(args.from_raw).read_bytes()
     else:
-        lines = queue.Queue()
-
-        def reader():
-            try:
-                for line in sse_lines(args.host):
-                    lines.put(line)
-            except Exception as e:  # noqa: BLE001 - reported below
-                lines.put(e)
-
-        threading.Thread(target=reader, daemon=True).start()
-        time.sleep(1)  # let the stream connect before pressing
-        status = post(args.host, "/button/" + urllib.parse.quote(args.button) + "/press")
-        if status != 200:
-            raise SystemExit(f"could not press '{args.button}': {status}")
-        print(f"Pressed '{args.button}'; waiting for the result", file=sys.stderr, flush=True)
-        raw = open(args.log, "w", encoding="utf-8") if args.log else None
-        deadline = time.time() + args.timeout
+        if not args.host:
+            raise SystemExit("give the device address, or --from-raw")
+        bus = Bus(args.host, keep_on=args.keep_on)
         try:
-            while True:
-                try:
-                    line = lines.get(timeout=max(0.1, deadline - time.time()))
-                except queue.Empty:
-                    raise SystemExit(f"timed out after {args.timeout} s waiting for the dump") from None
-                if isinstance(line, Exception):
-                    raise SystemExit(f"event stream failed: {line}")
-                if raw:
-                    raw.write(line + "\n")
-                if parser.feed(line):
-                    break
+            info = table_info(bus)
+            if info:
+                print(f"Table: {info[0]} bytes, {info[1]} records (reported by the controller)", file=sys.stderr)
+            else:
+                print("No size/count reply; reading until the end-of-table frame", file=sys.stderr)
+            data = read_mem(bus, 0, info[0] if info else 0x40000, args.chunk, args.delay)
         finally:
-            if raw:
-                raw.close()
+            bus.close()
+        if args.raw:
+            pathlib.Path(args.raw).write_bytes(data)
 
-    problems = parser.problems()
+    variables, leftover = parse_table(data)
+    problems = []
+    if leftover:
+        problems.append(f"{leftover} bytes after the last whole record")
+    if info and len(data) != info[0]:
+        problems.append(f"read {len(data)} bytes, but the controller reported {info[0]}")
+    if info and len(variables) != info[1]:
+        problems.append(f"{len(variables)} records, but the controller reported {info[1]}")
+    indexes = [i for i, _ in variables]
+    if len(set(indexes)) != len(indexes):
+        problems.append("duplicate variable indexes")
+    if not variables:
+        problems.append("no records")
     for p in problems:
         print(f"ERROR: {p}", file=sys.stderr)
     if problems and not args.force:
         raise SystemExit("No files written (use --force to write them anyway)")
-    variables = parser.variables  # the controller's order, as in the existing files
     txt_path.write_text("".join(f"0x{i:04X}: {n}\n" for i, n in variables))
     yaml_path.write_text("substitutions:\n"
                          f'  REGO_CAN_SUFFIX: "{suffix}"\n'
@@ -606,18 +642,25 @@ def main():
     s.add_argument("--timeout", type=float, default=0.5)
     s.add_argument("--delay", type=float, default=0.1,
                    help="seconds between reads (default 0.1); fast back-to-back reads seemed to upset the controller")
-    s = sub.add_parser("dump", help="dump the controller's variable table with the dump button")
-    s.add_argument("host", nargs="?", help="device address (not needed with --from-log)")
+    s = live("mem", cmd_mem, "read the controller's memory to a file (the 'mem' command)")
+    s.add_argument("ptr", help="start, hex (0 is the start of the variable table)")
+    s.add_argument("len", help="bytes to read, hex")
+    s.add_argument("-o", "--output", required=True)
+    s = sub.add_parser("dump", help="dump the variable table to rego1000-v<version>-variables.txt and .yaml")
+    s.add_argument("host", nargs="?", help="device address (not needed with --from-raw)")
+    s.add_argument("--keep-on", action="store_true", help="leave the sniffer on when exiting")
+    s.set_defaults(fn=cmd_dump)
     s.add_argument("--version", required=True, help="Rego firmware version for the file names, e.g. 3.14.0")
     s.add_argument("--suffix", help="REGO_CAN_SUFFIX for the YAML (default: the one in an existing file)")
-    s.add_argument("--button", default="Dump variable table", help="name of the dump button")
     s.add_argument("--out-dir", default=str(pathlib.Path(__file__).resolve().parent.parent),
                    help="where to write the files (default: the repository)")
-    s.add_argument("--timeout", type=float, default=180, help="seconds to wait for the dump")
-    s.add_argument("--log", help="also save the device's log lines here")
-    s.add_argument("--from-log", help="parse a saved log (`esphome logs` output or --log file) instead")
+    s.add_argument("--raw", help="also save the table's raw bytes here")
+    s.add_argument("--from-raw", help="parse bytes saved with --raw instead of reading the device")
     s.add_argument("--force", action="store_true", help="write the files even if checks fail")
-    s.set_defaults(fn=cmd_dump)
+    for c in ("mem", "dump"):
+        sub.choices[c].add_argument("--chunk", type=lambda x: int(x, 0), default=0x800,
+                                    help="bytes per read (default 0x800; Husdata reads 0x4E20)")
+        sub.choices[c].add_argument("--delay", type=float, default=0.2, help="seconds between reads (default 0.2)")
     d = sub.add_parser("diff", help="compare two scan files")
     d.add_argument("a")
     d.add_argument("b")

@@ -163,41 +163,30 @@ Writes go straight to the controller, and some variables start actions rather th
 
 ### Dumping the variable table
 Variable indexes differ between firmware versions, so each version has a `rego1000-<version>-variables.txt` list and
-a `rego1000-<version>.yaml` with one substitution per variable. To make them for your version, add the dump button
-to your config (the logger level must be `INFO` or more verbose, and `web_server:` must be enabled):
-
-```yaml
-button:
-  - platform: rego1000
-    name: Dump variable table
-    # Optional: bytes per read request and the pause between them (defaults shown)
-    # chunk_size: 0x800
-    # chunk_delay: 100ms
-```
-
-Flash it, then run the sniffer tool's `dump` command with your Rego's firmware version:
+a `rego1000-<version>.yaml` with one substitution per variable. To make them for your version, flash a config with
+the CAN sniffer package (`rego1000.yaml` includes it) and `web_server:`, then run:
 
 ```sh
 python3 tools/cansniff.py dump <device IP> --version 3.14.0
 ```
 
-It follows the device's log through the web server, presses the button, checks that the dump is complete and writes
-both files to the repository. A new version also needs `--suffix`, the last three hex digits of the CAN IDs the
-controller broadcasts its outputs on (`270` on v3.x, `260` on v1.12.1). `--from-log` parses a saved
-`esphome logs` output instead of a device.
+It reads the table through the sniffer, checks it and writes both files to the repository. A new version also needs
+`--suffix`, the last three hex digits of the CAN IDs the controller broadcasts its outputs on (`270` on v3.x, `260`
+on v1.12.1). `--raw table.bin` also saves the raw bytes, and `--from-raw table.bin` parses them again without the
+device.
 
-How the dump works: the button first sends an RTR to `0x01FD7FE0` (index `0x7F5`), the request the Husdata H1
-interface uses to read a Rego 800's table. A Rego 1000 answers it with the table size and record count only
-(v1.12.1: 58370 bytes, 1412 records). The button then reads the table in chunks: it sets a read pointer and length
-on `0x01FD3FE0` and sends an RTR to `0x01FDBFE0` for each chunk. Husdata reads 20000 bytes at a time; the button
-reads 2048 and pauses 100 ms between chunks, because the controller streams each chunk as fast as the bus allows and
-long bursts seemed to upset it. Data arrives on index `0x7F6`, the last frame on
-`0x7F7`. Each record is an 18-byte header (index, 7 unknown bytes, max, min, name length) and the zero-terminated
-name. A full dump takes about 8 seconds.
+How it works: the tool first sends an RTR to `0x01FD7FE0` (index `0x7F5`), the request the Husdata H1 interface
+uses to read a Rego 800's table. A Rego 1000 answers it with the table size and record count only (v1.12.1: 58370
+bytes, 1412 records). The tool then reads the table with the sniffer's `mem <ptr> <len>` command, 2048 bytes at a
+time with a 0.2 s pause (`--chunk`, `--delay`; Husdata reads 20000 bytes at once, and long bursts seemed to upset the
+controller). For each chunk the ESP sets the read pointer and length on `0x01FD3FE0` and sends an RTR to
+`0x01FDBFE0`; the controller streams the bytes on index `0x7F6`, and the table's last frame on `0x7F7`. Each record
+is an 18-byte header (index, 7 unknown bytes, max, min, name length) and the zero-terminated name.
 
-While a dump runs, the other `rego1000` entities stop polling, so their values in Home Assistant pause until it
-ends; broadcast values keep updating. To avoid dropping frames, the dump parses in RAM, turns logging down to WARN
-until the last frame arrives, and raises the `esp32_can` receive queue to 256 frames unless you set `rx_queue_len`
-yourself. It then logs a summary under the `rego.dump` tag, followed by the variable list a few lines at a time and
-a `DUMP RESULT` line. The summary includes the TWAI driver's `rx_missed` and `rx_overrun` counts for the dump, so
-`dropped: ... none` confirms that no frames were lost.
+The ESP keeps each chunk in RAM while it arrives, with logging turned down to WARN and the other `rego1000` entities'
+polling paused, then logs it as hex lines with a final `MEM DONE` line that includes the CAN driver's dropped-frame
+count. The tool checks every chunk (all bytes arrived, no dropped frames) and reads it again if not. The package raises
+the `esp32_can` receive queue to 256 frames for these bursts.
+
+`python3 tools/cansniff.py mem <device IP> <ptr> <len> -o out.bin` reads any range the same way, e.g. to look at
+memory past the variable table.
