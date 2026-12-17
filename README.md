@@ -164,30 +164,34 @@ Writes go straight to the controller, and some variables start actions rather th
 ### Dumping the variable table
 Variable indexes differ between firmware versions, so each version has a `rego1000-<version>-variables.txt` list and
 a `rego1000-<version>.yaml` with one substitution per variable. To make them for your version, add the dump button
-to your config (the logger level must be `INFO` or more verbose, and `web_server:` lets the script press it):
+to your config (the logger level must be `INFO` or more verbose, and `web_server:` must be enabled):
 
 ```yaml
 button:
   - platform: rego1000
     name: Dump variable table
+    # Optional: bytes per read request and the pause between them (defaults shown)
+    # chunk_size: 0x800
+    # chunk_delay: 100ms
 ```
 
-Flash it, then run the script with your Rego's firmware version:
+Flash it, then run the sniffer tool's `dump` command with your Rego's firmware version:
 
 ```sh
-python3 tools/dump_variables.py rego1000-v3.14.0.yaml --device <device IP> --version 3.14.0
+python3 tools/cansniff.py dump <device IP> --version 3.14.0
 ```
 
-It streams the device's logs with `esphome logs`, presses the button through the web server, checks that the dump
-is complete and writes both files to the repository. A new version also needs `--suffix`, the last three hex digits
-of the CAN IDs the controller broadcasts its outputs on (`270` on v3.x, `260` on v1.12.1). Without `web_server`,
-pass `--no-press` and press the button in Home Assistant when the script says so. The script needs only Python and
-ESPHome; `--from-log` parses a saved `esphome logs` output instead of a device.
+It follows the device's log through the web server, presses the button, checks that the dump is complete and writes
+both files to the repository. A new version also needs `--suffix`, the last three hex digits of the CAN IDs the
+controller broadcasts its outputs on (`270` on v3.x, `260` on v1.12.1). `--from-log` parses a saved
+`esphome logs` output instead of a device.
 
 How the dump works: the button first sends an RTR to `0x01FD7FE0` (index `0x7F5`), the request the Husdata H1
 interface uses to read a Rego 800's table. A Rego 1000 answers it with the table size and record count only
-(v1.12.1: 58370 bytes, 1412 records). The button then reads the table in 20000-byte chunks: it sets a read pointer
-on `0x01FD3FE0` and sends an RTR to `0x01FDBFE0` for each chunk. Data arrives on index `0x7F6`, the last frame on
+(v1.12.1: 58370 bytes, 1412 records). The button then reads the table in chunks: it sets a read pointer and length
+on `0x01FD3FE0` and sends an RTR to `0x01FDBFE0` for each chunk. Husdata reads 20000 bytes at a time; the button
+reads 2048 and pauses 100 ms between chunks, because the controller streams each chunk as fast as the bus allows and
+long bursts seemed to upset it. Data arrives on index `0x7F6`, the last frame on
 `0x7F7`. Each record is an 18-byte header (index, 7 unknown bytes, max, min, name length) and the zero-terminated
 name. A full dump takes about 8 seconds.
 

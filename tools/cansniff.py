@@ -28,6 +28,11 @@ Standard library only.
   python3 tools/cansniff.py scan heatpump-logger.local --vars rego1000-v1.12.1.yaml -o before.json
   python3 tools/cansniff.py diff before.json during.json
 
+  # Dump the controller's variable table to rego1000-v<version>-variables.txt and rego1000-v<version>.yaml
+  # (needs the rego1000 dump button; see README "Dumping the variable table")
+  python3 tools/cansniff.py dump heatpump-logger.local --version 1.12.1
+
+Reads are paced (--delay) so the controller is not flooded with requests.
 read/write/send/scan use the package's "CAN command" text entity and turn the sniffer
 on while they run. Writes go straight to the heat pump's controller: a wrong value can
 change how it runs, and some variables trigger actions (RESET_LARMINFO restarted ours).
@@ -35,6 +40,7 @@ change how it runs, and some variables trigger actions (RESET_LARMINFO restarted
 import argparse
 import json
 import os
+import pathlib
 import queue
 import re
 import sys
@@ -298,6 +304,7 @@ def cmd_scan(args):
     try:
         for n, idx in enumerate(idxs, 1):
             data = read_var(bus, idx, args.card, tries=2, timeout=args.timeout)
+            time.sleep(args.delay)
             out[f"{idx:#06x}"] = {"name": names.get(idx), "data": data,
                                   "value": None if data is None else to_int(data)}
             if n % 50 == 0:
@@ -308,6 +315,127 @@ def cmd_scan(args):
             json.dump({"t": time.time(), "vars": out}, f, indent=1)
         missing = sum(v["data"] is None for v in out.values())
         print(f"{len(out)} variables to {args.output}, {missing} without a reply")
+
+
+DUMP_LINE = re.compile(r"\[rego\.dump(?::\d+)?\]:\s?(.*)$")
+DUMP_VAR = re.compile(r"^0x([0-9A-Fa-f]{4}): (\S+)$")
+DUMP_RESULT = re.compile(r"^DUMP RESULT ok=(\d) records=(\d+) expected=(-?\d+)$")
+SUFFIX_LINE = re.compile(r'^\s*REGO_CAN_SUFFIX:\s*"?([0-9A-Fa-f]+)"?\s*$', re.M)
+
+
+class DumpParser:
+    """Collects the dump button's log output (rego.dump tag)."""
+
+    def __init__(self):
+        self.in_list = False
+        self.variables = []
+        self.result = None
+        self.summary = []
+
+    def feed(self, line):
+        """Returns True once the DUMP RESULT line has been seen."""
+        m = DUMP_LINE.search(ANSI_RE.sub("", line).rstrip())
+        if not m:
+            return False
+        text = m.group(1).strip()
+        if text == "DUMP LIST BEGIN":
+            self.in_list, self.variables = True, []
+        elif text == "DUMP LIST END":
+            self.in_list = False
+        elif self.in_list:
+            v = DUMP_VAR.match(text)
+            if v:
+                self.variables.append((int(v.group(1), 16), v.group(2)))
+        elif DUMP_RESULT.match(text):
+            ok, records, expected = DUMP_RESULT.match(text).groups()
+            self.result = (ok == "1", int(records), int(expected))
+            return True
+        else:
+            print(f"  {text}", file=sys.stderr, flush=True)
+        return False
+
+    def problems(self):
+        if self.result is None:
+            return ["no DUMP RESULT line: the dump did not finish, or the button firmware is older than this tool"]
+        ok, records, expected = self.result
+        out = []
+        if not ok:
+            out.append("the device reported the dump as failed (see the summary above)")
+        if len(self.variables) != records:
+            out.append(f"received {len(self.variables)} list lines but the device parsed {records} records "
+                       "(log lines lost on the way?)")
+        if expected >= 0 and records != expected:
+            out.append(f"{records} records, but the controller reported {expected}")
+        indexes = [i for i, _ in self.variables]
+        if len(set(indexes)) != len(indexes):
+            out.append("duplicate variable indexes in the list")
+        return out
+
+
+def cmd_dump(args):
+    out_dir = pathlib.Path(args.out_dir)
+    txt_path = out_dir / f"rego1000-v{args.version}-variables.txt"
+    yaml_path = out_dir / f"rego1000-v{args.version}.yaml"
+    suffix = args.suffix
+    if suffix is None and yaml_path.exists():
+        m = SUFFIX_LINE.search(yaml_path.read_text())
+        suffix = m.group(1) if m else None
+    if suffix is None or not re.fullmatch(r"[0-9A-Fa-f]{3}", suffix):
+        raise SystemExit(f"--suffix is needed ({yaml_path.name} has none): three hex digits, the end of the CAN IDs "
+                         "the controller broadcasts its outputs on (\"270\" on v3.x, \"260\" on v1.12.1); "
+                         "`record` shows them")
+
+    parser = DumpParser()
+    if args.from_log:
+        for line in open(args.from_log, encoding="utf-8", errors="replace"):
+            if parser.feed(line):
+                break
+    else:
+        lines = queue.Queue()
+
+        def reader():
+            try:
+                for line in sse_lines(args.host):
+                    lines.put(line)
+            except Exception as e:  # noqa: BLE001 - reported below
+                lines.put(e)
+
+        threading.Thread(target=reader, daemon=True).start()
+        time.sleep(1)  # let the stream connect before pressing
+        status = post(args.host, "/button/" + urllib.parse.quote(args.button) + "/press")
+        if status != 200:
+            raise SystemExit(f"could not press '{args.button}': {status}")
+        print(f"Pressed '{args.button}'; waiting for the result", file=sys.stderr, flush=True)
+        raw = open(args.log, "w", encoding="utf-8") if args.log else None
+        deadline = time.time() + args.timeout
+        try:
+            while True:
+                try:
+                    line = lines.get(timeout=max(0.1, deadline - time.time()))
+                except queue.Empty:
+                    raise SystemExit(f"timed out after {args.timeout} s waiting for the dump") from None
+                if isinstance(line, Exception):
+                    raise SystemExit(f"event stream failed: {line}")
+                if raw:
+                    raw.write(line + "\n")
+                if parser.feed(line):
+                    break
+        finally:
+            if raw:
+                raw.close()
+
+    problems = parser.problems()
+    for p in problems:
+        print(f"ERROR: {p}", file=sys.stderr)
+    if problems and not args.force:
+        raise SystemExit("No files written (use --force to write them anyway)")
+    variables = parser.variables  # the controller's order, as in the existing files
+    txt_path.write_text("".join(f"0x{i:04X}: {n}\n" for i, n in variables))
+    yaml_path.write_text("substitutions:\n"
+                         f'  REGO_CAN_SUFFIX: "{suffix}"\n'
+                         + "".join(f'  {n}: "0x{i:04X}"\n' for i, n in variables)
+                         + "\n<<: !include rego1000.yaml\n")
+    print(f"Wrote {len(variables)} variables to {txt_path} and {yaml_path}", file=sys.stderr)
 
 
 def cmd_diff(args):
@@ -476,6 +604,20 @@ def main():
     s.add_argument("--first", help="hex index to start at (default: every variable in --vars)")
     s.add_argument("--last", help="hex index to stop at")
     s.add_argument("--timeout", type=float, default=0.5)
+    s.add_argument("--delay", type=float, default=0.1,
+                   help="seconds between reads (default 0.1); fast back-to-back reads seemed to upset the controller")
+    s = sub.add_parser("dump", help="dump the controller's variable table with the dump button")
+    s.add_argument("host", nargs="?", help="device address (not needed with --from-log)")
+    s.add_argument("--version", required=True, help="Rego firmware version for the file names, e.g. 3.14.0")
+    s.add_argument("--suffix", help="REGO_CAN_SUFFIX for the YAML (default: the one in an existing file)")
+    s.add_argument("--button", default="Dump variable table", help="name of the dump button")
+    s.add_argument("--out-dir", default=str(pathlib.Path(__file__).resolve().parent.parent),
+                   help="where to write the files (default: the repository)")
+    s.add_argument("--timeout", type=float, default=180, help="seconds to wait for the dump")
+    s.add_argument("--log", help="also save the device's log lines here")
+    s.add_argument("--from-log", help="parse a saved log (`esphome logs` output or --log file) instead")
+    s.add_argument("--force", action="store_true", help="write the files even if checks fail")
+    s.set_defaults(fn=cmd_dump)
     d = sub.add_parser("diff", help="compare two scan files")
     d.add_argument("a")
     d.add_argument("b")

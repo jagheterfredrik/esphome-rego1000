@@ -3,13 +3,16 @@
 //
 // 1. Asks for the table size and record count: an RTR to 0x01FD7FE0 (index 0x7F5), the request the Husdata H1
 //    interface uses. The Rego 1000 answers with 7 bytes: size[4] count[2] unknown[1], and sends no table.
-// 2. Reads the table in 0x4E20-byte chunks: the read pointer is set on 0x01FD3FE0 (index 0x7F4), then an RTR to
-//    0x01FDBFE0 (index 0x7F6) starts each chunk. Data arrives on index 0x7F6; the last frame is on index 0x7F7.
+// 2. Reads the table in chunks (chunk_size bytes, default 0x800): the read pointer and length are set on
+//    0x01FD3FE0 (index 0x7F4), then an RTR to 0x01FDBFE0 (index 0x7F6) starts each chunk. Data arrives on index
+//    0x7F6; the last frame is on index 0x7F7. Between chunks the button waits chunk_delay (default 100 ms): the
+//    controller streams each chunk as fast as the bus allows, and long bursts seemed to upset it (Husdata reads
+//    0x4E20 bytes at a time with no pause).
 //
 // While the dump runs, entities stop polling (rego::polling_paused()) and logging is turned down to WARN, because
 // logging a line for each frame is slower than the bus and drops frames. Frames are parsed in RAM. The result is
 // logged afterwards, a few lines per loop, with the TWAI driver's missed/overrun counters, and ends with a
-// "DUMP RESULT" line that tools/dump_variables.py checks.
+// "DUMP RESULT" line that `tools/cansniff.py dump` checks.
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -38,7 +41,6 @@ class RegoDumpButton : public button::Button, public Component {
   // so their poll traffic must not be taken for dump frames.
   static constexpr uint8_t TYPE_VAR_REQUEST = 1;
   static constexpr uint8_t TYPE_VAR_REPLY = 3;
-  static constexpr uint32_t CHUNK = 0x4E20;  // bytes per chunked read
   static constexpr uint32_t HDR_LEN = 18;    // idx[2] unknown[7] max[4] min[4] name_length[1] (counts the zero)
   static constexpr uint32_t MIN_FREE_HEAP = 32 * 1024;
   static constexpr uint32_t INFO_TIMEOUT_MS = 1000;
@@ -46,6 +48,8 @@ class RegoDumpButton : public button::Button, public Component {
   static constexpr int LINES_PER_LOOP = 8;
 
   void set_canbus(canbus::Canbus *canbus) { this->canbus_ = canbus; }
+  void set_chunk_size(uint32_t chunk_size) { this->chunk_size_ = chunk_size; }
+  void set_chunk_delay(uint32_t chunk_delay) { this->chunk_delay_ = chunk_delay; }
 
   void setup() override {
     // Every frame from the controller's address; the index range is checked in data_recv().
@@ -87,7 +91,7 @@ class RegoDumpButton : public button::Button, public Component {
       return;
     }
     if (this->state_ != State::READING)
-      return;
+      return;  // includes a late frame during PAUSE, which would mean the chunk was longer than asked
     this->frames_++;
     this->bytes_ += len;
     this->chunk_bytes_ += len;
@@ -96,8 +100,10 @@ class RegoDumpButton : public button::Button, public Component {
     if (idx == IDX_END) {
       this->got_end_ = true;
       this->finish_();
-    } else if (this->chunk_bytes_ >= CHUNK) {
-      this->request_chunk_();
+    } else if (this->chunk_bytes_ >= this->chunk_size_) {
+      // Pause before the next chunk; loop() requests it
+      this->state_ = State::PAUSE;
+      this->pause_until_ = esphome::millis() + this->chunk_delay_;
     }
   }
 
@@ -107,6 +113,8 @@ class RegoDumpButton : public button::Button, public Component {
       this->start_read_();  // no size/count reply; read the table anyway
     } else if (this->state_ == State::READING && now - this->last_frame_ > TIMEOUT_MS) {
       this->finish_();
+    } else if (this->state_ == State::PAUSE && (int32_t) (now - this->pause_until_) >= 0) {
+      this->start_read_();
     } else if (this->state_ == State::REPORT) {
       this->report_();
     } else if (this->state_ == State::LIST) {
@@ -115,9 +123,11 @@ class RegoDumpButton : public button::Button, public Component {
   }
 
  protected:
-  enum class State { IDLE, INFO, READING, REPORT, LIST };
+  enum class State { IDLE, INFO, READING, PAUSE, REPORT, LIST };
 
-  bool busy_state_() const { return this->state_ == State::INFO || this->state_ == State::READING; }
+  bool busy_state_() const {
+    return this->state_ == State::INFO || this->state_ == State::READING || this->state_ == State::PAUSE;
+  }
 
   void press_action() override {
     if (this->state_ != State::IDLE) {
@@ -169,11 +179,12 @@ class RegoDumpButton : public button::Button, public Component {
 
   void request_chunk_() {
     uint32_t p = this->rd_ptr_;
-    std::vector<uint8_t> ptr = {0x00, 0x00, (uint8_t) (CHUNK >> 8), (uint8_t) CHUNK,
+    uint32_t n = this->chunk_size_;
+    std::vector<uint8_t> ptr = {(uint8_t) (n >> 24), (uint8_t) (n >> 16), (uint8_t) (n >> 8), (uint8_t) n,
                                 (uint8_t) (p >> 24), (uint8_t) (p >> 16), (uint8_t) (p >> 8), (uint8_t) p};
     this->canbus_->send_data(IDX_PTR << 14 | ADDR_REGO, true, false, ptr);  // 0x01FD3FE0
     this->canbus_->send_data(IDX_DATA << 14 | ADDR_REGO, true, true, {});  // 0x01FDBFE0
-    this->rd_ptr_ += CHUNK;
+    this->rd_ptr_ += n;
     this->chunk_bytes_ = 0;
     this->chunks_++;
   }
@@ -235,8 +246,9 @@ class RegoDumpButton : public button::Button, public Component {
                (unsigned) this->info_size_, (unsigned) this->info_count_);
     else
       ESP_LOGW(DUMP_TAG, "  no size/count reply on 0x7F5; the record count cannot be checked");
-    ESP_LOGI(DUMP_TAG, "  received %u frames, %u bytes in %u chunks, %u records", (unsigned) this->frames_,
-             (unsigned) this->bytes_, (unsigned) this->chunks_, (unsigned) this->records_);
+    ESP_LOGI(DUMP_TAG, "  received %u frames, %u bytes in %u chunks of %u bytes (%u ms apart), %u records",
+             (unsigned) this->frames_, (unsigned) this->bytes_, (unsigned) this->chunks_,
+             (unsigned) this->chunk_size_, (unsigned) this->chunk_delay_, (unsigned) this->records_);
     ESP_LOGI(DUMP_TAG, "  dropped: TWAI rx_missed %u, rx_overrun %u -> %s", (unsigned) missed, (unsigned) overrun,
              (missed || overrun) ? "FRAMES LOST" : "none");
     if (this->ignored_var_frames_)
@@ -265,7 +277,7 @@ class RegoDumpButton : public button::Button, public Component {
     }
     if (this->out_pos_ >= this->out_.size()) {
       ESP_LOGI(DUMP_TAG, "DUMP LIST END");
-      // One machine-readable line for tools/dump_variables.py
+      // One machine-readable line for `tools/cansniff.py dump`
       ESP_LOGI(DUMP_TAG, "DUMP RESULT ok=%d records=%u expected=%d", this->ok_ ? 1 : 0, (unsigned) this->records_,
                this->got_info_ ? (int) this->info_count_ : -1);
       this->out_.clear();
@@ -277,7 +289,8 @@ class RegoDumpButton : public button::Button, public Component {
   canbus::Canbus *canbus_{nullptr};
   State state_{State::IDLE};
   uint8_t saved_log_level_{0};
-  uint32_t started_{0}, last_frame_{0};
+  uint32_t started_{0}, last_frame_{0}, pause_until_{0};
+  uint32_t chunk_size_{0x800}, chunk_delay_{100};
   uint32_t frames_{0}, bytes_{0}, chunk_bytes_{0}, chunks_{0}, records_{0}, rd_ptr_{0};
   uint32_t ignored_var_frames_{0}, info_size_{0};
   uint16_t info_count_{0};

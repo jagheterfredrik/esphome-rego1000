@@ -9,6 +9,8 @@ DEPENDENCIES = ["canbus", "esp32"]
 AUTO_LOAD = ["rego1000", "button"]
 
 CONF_RX_QUEUE_LEN = "rx_queue_len"
+CONF_CHUNK_SIZE = "chunk_size"
+CONF_CHUNK_DELAY = "chunk_delay"
 DUMP_RX_QUEUE_LEN = 256
 
 rego_ns = cg.esphome_ns.namespace("rego")
@@ -19,6 +21,10 @@ CONFIG_SCHEMA = (
     .extend(
         {
             cv.GenerateID(CONF_CANBUS_ID): cv.use_id(CanbusComponent),
+            # Bytes per read request (Husdata uses 0x4E20) and the pause between requests. Smaller chunks
+            # with a pause keep the controller from streaming the whole table in one long burst.
+            cv.Optional(CONF_CHUNK_SIZE, default=0x800): cv.int_range(min=8, max=0x4E20),
+            cv.Optional(CONF_CHUNK_DELAY, default="100ms"): cv.positive_time_period_milliseconds,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -31,6 +37,8 @@ async def to_code(config):
 
     canbus_component = await cg.get_variable(config[CONF_CANBUS_ID])
     cg.add(var.set_canbus(canbus_component))
+    cg.add(var.set_chunk_size(config[CONF_CHUNK_SIZE]))
+    cg.add(var.set_chunk_delay(config[CONF_CHUNK_DELAY]))
 
     # The TWAI driver queues only 5 received frames by default, so any main loop stall longer than ~5 ms
     # during a dump drops frames. Raise it unless the user configured it.
