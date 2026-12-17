@@ -9,7 +9,7 @@
 # HEATING_SETPOINT history). v1.12.1 has no GT2_ATTENUATED_TEMP: drop that sensor with
 #   sensor:
 #     - id: !remove curve_outdoor_attenuated
-# Writing curve points is only verified on v3.6.
+# Writing offsets and the left/right ends is verified on v3.6 and v1.12.1.
 #
 # Model (verified against the display and HEATING_CURVE_VALUE):
 #   * HEATING_CURVE_NO_OF_POINTS points, every 5 °C from the dimensioning outdoor temperature
@@ -17,6 +17,8 @@
 #   * Base line: straight line from (+20 °C, HEATING_CURVE_LEFT_Y_LOCAL) to
 #     (DUT, HEATING_CURVE_RIGHT_Y_LOCAL).
 #   * Each point = base line + offset HEATING_CURVE_Yn_LOCAL, where Y1 = DUT ... Yn = +20 °C.
+#     Home Assistant gets the offsets as editable numbers ("Heating curve offset KK") and the
+#     resulting supply temperatures as read-only sensors ("Heating curve KK").
 #   * The pump interpolates linearly between points using the attenuated outdoor
 #     temperature (GT2_ATTENUATED_TEMP). HEATING_SETPOINT = curve value + room sensor influence.
 #   * Use the *_LOCAL variables. The *_GLOBAL variants belong to extra mixing circuits
@@ -55,102 +57,6 @@ sensor:
     accuracy_decimals: 0
     entity_category: diagnostic
     poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y1 local"
-    rego_variable: $HEATING_CURVE_Y1_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y2 local"
-    rego_variable: $HEATING_CURVE_Y2_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y3 local"
-    rego_variable: $HEATING_CURVE_Y3_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y4 local"
-    rego_variable: $HEATING_CURVE_Y4_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y5 local"
-    rego_variable: $HEATING_CURVE_Y5_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y6 local"
-    rego_variable: $HEATING_CURVE_Y6_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y7 local"
-    rego_variable: $HEATING_CURVE_Y7_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y8 local"
-    rego_variable: $HEATING_CURVE_Y8_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y9 local"
-    rego_variable: $HEATING_CURVE_Y9_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y10 local"
-    rego_variable: $HEATING_CURVE_Y10_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y11 local"
-    rego_variable: $HEATING_CURVE_Y11_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
-  - platform: rego1000
-    name: "Curve point Y12 local"
-    rego_variable: $HEATING_CURVE_Y12_LOCAL
-    value_factor: .1
-    unit_of_measurement: °C
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    poll_interval: 5min
 
   # Tracking: how much the room sensor adds on top of the curve.
   # Consistently positive at a given outdoor temperature = curve too low there,
@@ -172,6 +78,235 @@ sensor:
       const float sp = id(curve_setpoint).state, cv = id(curve_value).state;
       if (std::isnan(sp) || std::isnan(cv)) return {};
       return sp - cv;
+  # Resulting supply temperature per point: base line + offset (read-only, same numbering).
+  - platform: template
+    name: "Heating curve 01: +20 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 1 counted from the +20 °C end is Y(n + 1 - 1); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 1;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 02: +15 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 2 counted from the +20 °C end is Y(n + 1 - 2); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 2;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 03: +10 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 3 counted from the +20 °C end is Y(n + 1 - 3); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 3;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 04: +5 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 4 counted from the +20 °C end is Y(n + 1 - 4); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 4;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 05: 0 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 5 counted from the +20 °C end is Y(n + 1 - 5); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 5;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 06: -5 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 6 counted from the +20 °C end is Y(n + 1 - 6); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 6;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 07: -10 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 7 counted from the +20 °C end is Y(n + 1 - 7); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 7;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 08: -15 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 8 counted from the +20 °C end is Y(n + 1 - 8); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 8;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 09: -20 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 9 counted from the +20 °C end is Y(n + 1 - 9); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 9;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 10: -25 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 10 counted from the +20 °C end is Y(n + 1 - 10); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 10;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 11: -30 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 11 counted from the +20 °C end is Y(n + 1 - 11); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 11;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
+  - platform: template
+    name: "Heating curve 12: -35 °C outdoor"
+    icon: mdi:chart-bell-curve-cumulative
+    unit_of_measurement: °C
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Point 12 counted from the +20 °C end is Y(n + 1 - 12); Y1 is the DUT end
+      const float N = id(curve_points).state, D = id(curve_dut).state;
+      const float L = id(curve_left).state, R = id(curve_right).state;
+      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const int n = (int) N, j = n + 1 - 12;
+      if (n < 2 || n > 12 || j < 1) return {};
+      number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
+      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
+      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
+      const float o = off[j - 1]->state;
+      if (std::isnan(o)) return {};
+      return roundf((base + o) * 10.0f) / 10.0f;
 number:
   - platform: rego1000
     name: "Curve left (+20 °C)"
@@ -323,415 +458,307 @@ number:
     step: .1
     value_factor: .1
     poll_interval: 5min
-  # Supply temperature per outdoor temperature, numbered from the +20 °C end so they sort +20 ... DUT.
-  # The pump spreads HEATING_CURVE_NO_OF_POINTS points from the DUT up to +20 °C, Y1 at the DUT:
-  # every 5 °C with DUT -30 °C (11 points) or -35 °C (12 points). Names assume those 5 °C steps;
-  # point 12 only exists with 12 points.
+  # Offset per outdoor temperature on top of the base line (left -> right), numbered from the
+  # +20 °C end so they sort +20 ... DUT. The pump spreads HEATING_CURVE_NO_OF_POINTS points from
+  # the DUT up to +20 °C, Y1 at the DUT: every 5 °C with DUT -30 °C (11 points) or -35 °C (12).
+  # Names assume those 5 °C steps; point 12 only exists with 12 points.
   - platform: template
-    name: "Heating curve 01: +20 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 01: +20 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 1 counted from the +20 °C end is Y(n + 1 - 1); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 1;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 1 counted from the +20 °C end is Y(n + 1 - 1); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 1;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 02: +15 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 02: +15 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 2 counted from the +20 °C end is Y(n + 1 - 2); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 2;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 2 counted from the +20 °C end is Y(n + 1 - 2); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 2;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 03: +10 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 03: +10 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 3 counted from the +20 °C end is Y(n + 1 - 3); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 3;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 3 counted from the +20 °C end is Y(n + 1 - 3); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 3;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 04: +5 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 04: +5 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 4 counted from the +20 °C end is Y(n + 1 - 4); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 4;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 4 counted from the +20 °C end is Y(n + 1 - 4); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 4;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 05: 0 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 05: 0 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 5 counted from the +20 °C end is Y(n + 1 - 5); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 5;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 5 counted from the +20 °C end is Y(n + 1 - 5); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 5;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 06: -5 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 06: -5 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 6 counted from the +20 °C end is Y(n + 1 - 6); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 6;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 6 counted from the +20 °C end is Y(n + 1 - 6); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 6;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 07: -10 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 07: -10 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 7 counted from the +20 °C end is Y(n + 1 - 7); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 7;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 7 counted from the +20 °C end is Y(n + 1 - 7); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 7;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 08: -15 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 08: -15 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 8 counted from the +20 °C end is Y(n + 1 - 8); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 8;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 8 counted from the +20 °C end is Y(n + 1 - 8); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 8;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 09: -20 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 09: -20 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 9 counted from the +20 °C end is Y(n + 1 - 9); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 9;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 9 counted from the +20 °C end is Y(n + 1 - 9); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 9;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 10: -25 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 10: -25 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 10 counted from the +20 °C end is Y(n + 1 - 10); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 10;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 10 counted from the +20 °C end is Y(n + 1 - 10); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 10;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 11: -30 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 11: -30 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 11 counted from the +20 °C end is Y(n + 1 - 11); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 11;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 11 counted from the +20 °C end is Y(n + 1 - 11); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 11;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();
   - platform: template
-    name: "Heating curve 12: -35 °C outdoor"
-    icon: mdi:chart-bell-curve-cumulative
+    name: "Heating curve offset 12: -35 °C outdoor"
+    icon: mdi:tune-vertical
     unit_of_measurement: °C
-    min_value: 10
-    max_value: 70
-    step: .5
+    min_value: -20
+    max_value: 40
+    step: .1
     mode: box
     update_interval: 30s
     lambda: |-
       // Point 12 counted from the +20 °C end is Y(n + 1 - 12); Y1 is the DUT end
-      const float N = id(curve_points).state, D = id(curve_dut).state;
-      const float L = id(curve_left).state, R = id(curve_right).state;
-      if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return {};
+      const float N = id(curve_points).state;
+      if (std::isnan(N)) return {};
       const int n = (int) N, j = n + 1 - 12;
       if (n < 2 || n > 12 || j < 1) return {};
       number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-      const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-      const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-      const float o = off[j - 1]->state;
-      if (std::isnan(o)) return {};
-      return roundf((base + o) * 10.0f) / 10.0f;
+      return off[j - 1]->state;
     set_action:
       - lambda: |-
-          // Point 12 counted from the +20 °C end is Y(n + 1 - 12); Y1 is the DUT end
-          const float N = id(curve_points).state, D = id(curve_dut).state;
-          const float L = id(curve_left).state, R = id(curve_right).state;
-          if (std::isnan(N) || std::isnan(D) || std::isnan(L) || std::isnan(R) || D >= 20.0f) return;
+          const float N = id(curve_points).state;
+          if (std::isnan(N)) return;
           const int n = (int) N, j = n + 1 - 12;
           if (n < 2 || n > 12 || j < 1) return;
           number::Number *off[12] = {id(curve_off_1), id(curve_off_2), id(curve_off_3), id(curve_off_4), id(curve_off_5), id(curve_off_6), id(curve_off_7), id(curve_off_8), id(curve_off_9), id(curve_off_10), id(curve_off_11), id(curve_off_12)};
-          const float t = D + (j - 1) * (20.0f - D) / (n - 1);
-          const float base = L + (20.0f - t) * (R - L) / (20.0f - D);
-          off[j - 1]->make_call().set_value(roundf((x - base) * 10.0f) / 10.0f).perform();
+          off[j - 1]->make_call().set_value(roundf(x * 10.0f) / 10.0f).perform();

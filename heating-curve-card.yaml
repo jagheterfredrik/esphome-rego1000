@@ -26,22 +26,17 @@ entities:
           return k ? Number(hass.states[k].state) : NaN;
         };
         const D = v('curve_right_x_dut');
-        const n = (s) => {
-          const k = Object.keys(hass.states).find(e => e.startsWith('number.') && e.endsWith(s));
-          return k ? Number(hass.states[k].state) : NaN;
-        };
-        // Newer Home Assistant turns "°C" into "degc" in entity IDs
-        const L = isNaN(n('curve_left_20_degc')) ? n('curve_left_20_c') : n('curve_left_20_degc');
-        const R = n('curve_right_dut');
         // The pump spreads its points every 5 °C from the DUT to +20 °C (11 or 12 of them)
         let N = v('curve_number_of_points');
         if (isNaN(N)) N = 11;
         vars.cx = []; vars.cy = [];
         for (let i = 0; i < N; i++) {
           const x = D + i * (20 - D) / (N - 1);
-          const base = L + (20 - x) * (R - L) / (20 - D);
           vars.cx.push(x);
-          vars.cy.push(Math.round((base + v('curve_point_y' + (i + 1) + '_local')) * 10) / 10);
+          // Point K, counted from the +20 °C end, is the package's "Heating curve KK" sensor
+          const K = String(N - i).padStart(2, '0');
+          const k = Object.keys(hass.states).find(e => e.startsWith('sensor.') && e.includes('heating_curve_' + K + '_'));
+          vars.cy.push(k ? Number(hass.states[k].state) : NaN);
         }
         // Rego v1.12.1 has no attenuated outdoor temperature; fall back to the plain outdoor sensor
         vars.out = v('outdoor_attenuated_gt2');
