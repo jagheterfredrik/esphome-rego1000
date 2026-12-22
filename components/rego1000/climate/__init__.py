@@ -16,7 +16,7 @@ CONFIG_SCHEMA = (
     .extend(
         {
             cv.GenerateID(CONF_CANBUS_ID): cv.use_id(CanbusComponent),
-            cv.Required("rego_setpoint_variable"): cv.hex_int,
+            cv.Required("rego_setpoint_variable"): cv.hex_int_range(max=0xFFF),
             cv.Optional(CONF_SENSOR_ID): cv.use_id(Sensor),
             cv.Optional("poll_interval", default="10s"): cv.update_interval,
         }

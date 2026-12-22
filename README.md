@@ -91,7 +91,7 @@ a P1 electricity meter:
 * `ADDITIONAL_EFFECT_LIMITATION_COMPRESSOR` (0.1 kW) caps the heater while the compressor runs. Ours was 9.0 kW;
   3.0 kW limits it to the first step. `ADDITIONAL_TOTAL_EFFECT_PATRON` is the installed power.
 * `ADDITIONAL_BLOCKED` = 1 does not necessarily mean the menu setting `ADDITIONAL_USER_BLOCKED`. On our unit the
-  cause was `ADDITIONAL_BLOCK_HIGH_T2_TEMP` (max outdoor temperature for additional heat, 0.1 °C) set to -0.5 °C,
+  cause was `ADDITIONAL_BLOCK_HIGH_T2_TEMP` (max outdoor temperature for additional heat, whole °C) set to -5 °C,
   shown by `ADDITIONAL_BLOCK_HIGH_T2` = 1. After raising it the heater started once `ADDITIONAL_DELAY_TIME`
   (minutes) had passed.
 * `STATS_ELECTR_ADD_HEATING` / `STATS_ELECTR_ADD_DHW` count seconds.

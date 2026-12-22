@@ -15,7 +15,7 @@ CONFIG_SCHEMA = (
     .extend(
         {
             cv.GenerateID(CONF_CANBUS_ID): cv.use_id(CanbusComponent),
-            cv.Required("rego_variable"): cv.hex_int,
+            cv.Required("rego_variable"): cv.hex_int_range(max=0xFFF),
             cv.Required(CONF_MAX_VALUE): cv.float_,
             cv.Required(CONF_MIN_VALUE): cv.float_,
             cv.Required(CONF_STEP): cv.positive_float,

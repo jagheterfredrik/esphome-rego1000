@@ -15,8 +15,8 @@ CONFIG_SCHEMA = cv.All(
     .extend(
         {
             cv.GenerateID(CONF_CANBUS_ID): cv.use_id(CanbusComponent),
-            cv.Exclusive("rego_variable", "rego_can_id"): cv.hex_int,
-            cv.Exclusive("rego_listen_can_id", "rego_can_id"): cv.hex_int,
+            cv.Exclusive("rego_variable", "rego_can_id"): cv.hex_int_range(max=0xFFF),
+            cv.Exclusive("rego_listen_can_id", "rego_can_id"): cv.hex_int_range(max=0x1FFFFFFF),
             cv.Optional("poll_interval", default="10s"): cv.update_interval,
         }
     )

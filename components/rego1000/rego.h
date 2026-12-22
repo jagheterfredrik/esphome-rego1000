@@ -38,12 +38,13 @@ public:
   void setup_listening() {
 #if ESPHOME_VERSION_CODE >= VERSION_CODE(2026, 12, 0)
     this->canbus->add_frame_callback([this](const canbus::CanFrame &frame) {
-      if (frame.use_extended_id && (frame.can_id & 0x1fffffff) == this->can_recv_id)
+      if (frame.use_extended_id && !frame.remote_transmission_request &&
+          (frame.can_id & 0x1fffffff) == this->can_recv_id)
         this->data_recv(frame.data, frame.payload_length(), frame.can_id);
     });
 #else
     this->canbus->add_callback([this](uint32_t can_id, bool extended_id, bool rtr, const std::vector<uint8_t> &data) {
-      if (extended_id && (can_id & 0x1fffffff) == this->can_recv_id)
+      if (extended_id && !rtr && (can_id & 0x1fffffff) == this->can_recv_id)
         this->data_recv(data.data(), data.size(), can_id);
     });
 #endif
@@ -118,9 +119,24 @@ public:
     this->poll_interval = poll_interval;
   }
 
+  // True if value fits in len bytes, signed or unsigned (some one byte variables use e.g. 0xD0 = 208 for "off").
+  // Lengths that send_data() rejects anyway give true.
+  static bool fits(int32_t value, uint8_t len) {
+    if (len != 1 && len != 2)
+      return true;
+    const int32_t bits = 8 * len;
+    return value >= -(1 << (bits - 1)) && value < (1 << bits);
+  }
+
   // Returns true if the CAN driver accepted the frame, false if nothing was sent
   bool send_data(uint32_t can_id, int32_t value) {
     std::vector<uint8_t> payload;
+    if (!fits(value, this->inferred_data_len)) {
+      // Cutting off the high bytes would write a different value: -150 as one byte is +106
+      ESP_LOGW(TAG, "Not sending %d to CAN ID 0x%08X: the variable is only %u byte(s)", (int) value, (unsigned) can_id,
+               (unsigned) this->inferred_data_len);
+      return false;
+    }
     if (this->inferred_data_len == 0) {
       ESP_LOGW(TAG, "Not sending to CAN ID 0x%08X before a value has been received", (unsigned) can_id);
       return false;
