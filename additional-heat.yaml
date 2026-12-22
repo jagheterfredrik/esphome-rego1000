@@ -13,7 +13,7 @@
 #   * TILLSKOTT_UTSIGNAL_UT stayed at 0 % while the heater was running, so it is not used here.
 #   * STATS_ELECTR_ADD_HEATING / _DHW count seconds (+1724 over ~29 min of running).
 #   * ADDITIONAL_BLOCKED = 1 can have other causes than the menu setting ADDITIONAL_USER_BLOCKED. On our unit
-#     it was ADDITIONAL_BLOCK_HIGH_T2_TEMP ("max outdoor temperature for additional heat") set to -0.5 °C,
+#     it was ADDITIONAL_BLOCK_HIGH_T2_TEMP ("max outdoor temperature for additional heat") set to -5 °C,
 #     so the heater never ran above that outdoor temperature.
 #   * ADDITIONAL_EFFECT_LIMITATION_COMPRESSOR caps the heater while the compressor runs (factory 50 %;
 #     ours was 9.0 kW). On our unit 3.0 kW limited the heater to the first step.
@@ -121,17 +121,18 @@ number:
     name: "Additional heat max outdoor temp"
     rego_variable: $ADDITIONAL_BLOCK_HIGH_T2_TEMP
     unit_of_measurement: °C
+    # Whole degrees, unlike most temperatures (raw 40 is 40 °C on the display, checked on v3.6).
+    # Range as in the installer manual (factory 10 °C).
     min_value: -30
     max_value: 40
-    step: 0.5
-    value_factor: .1
+    step: 1
     poll_interval: 5min
   - platform: rego1000
     name: "Additional heat start delay"
     rego_variable: $ADDITIONAL_DELAY_TIME
     unit_of_measurement: min
     min_value: 0
-    max_value: 240
+    max_value: 120   # the display allows 240, but above 127 this one byte value reads back as negative
     step: 5
     poll_interval: 5min
 

@@ -26,7 +26,7 @@ CONFIG_SCHEMA = cv.Schema(
         cv.GenerateID(): cv.declare_id(RegoClock),
         cv.GenerateID(CONF_CANBUS_ID): cv.use_id(CanbusComponent),
         cv.GenerateID(CONF_TIME_ID): cv.use_id(time_.RealTimeClock),
-        **{cv.Required(key): cv.hex_int for key in CLOCK_VARIABLES},
+        **{cv.Required(key): cv.hex_int_range(max=0xFFF) for key in CLOCK_VARIABLES},
         # sync() leaves the clock alone if it is off by no more than this
         cv.Optional(CONF_THRESHOLD, default="60s"): cv.positive_time_period_seconds,
     }

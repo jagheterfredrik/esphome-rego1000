@@ -29,8 +29,11 @@ Standard library only.
   python3 tools/cansniff.py diff before.json during.json
 
   # Dump the controller's variable table to rego1000-v<version>-variables.txt and rego1000-v<version>.yaml
-  # (needs the rego1000 dump button; see README "Dumping the variable table")
+  # (see README "Dumping the variable table")
   python3 tools/cansniff.py dump heatpump-logger.local --version 1.12.1
+
+If web_server has "auth:", add --user NAME (or set CANSNIFF_USER). The password is read from
+CANSNIFF_PASSWORD, or asked for.
 
 Reads are paced (--delay) so the controller is not flooded with requests.
 read/write/send/scan use the package's "CAN command" text entity and turn the sniffer
@@ -38,6 +41,7 @@ on while they run. Writes go straight to the heat pump's controller: a wrong val
 change how it runs, and some variables trigger actions (RESET_LARMINFO restarted ours).
 """
 import argparse
+import getpass
 import json
 import os
 import pathlib
@@ -46,12 +50,13 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
 
 LOG_RE = re.compile(r"\[cansniff[^\]]*\]:\s*(.*)")
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # colours, and control characters from the network
 FRAME_RE = re.compile(r"^([0-9A-F]{3,8}) ([DR]) (\d)((?: [0-9A-F]{2})*)$")
 
 
@@ -91,17 +96,35 @@ def ascii_of(data):
     return "".join(chr(c) if 32 <= c < 127 or 0xC0 <= c <= 0xFF else "." for c in b)
 
 
+AUTH = None  # (user, password) for web_server's auth, set in main()
+
+
+def open_url(req, timeout):
+    """urlopen that answers a Digest challenge. Not Basic: that would send the password in clear text to
+    whatever answers on the address. No shared state: the reader thread uses it too."""
+    if AUTH is None:
+        return urllib.request.urlopen(req, timeout=timeout)
+    mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
+    mgr.add_password(None, req if isinstance(req, str) else req.full_url, *AUTH)
+    try:
+        return urllib.request.build_opener(urllib.request.HTTPDigestAuthHandler(mgr)).open(req, timeout=timeout)
+    except (ValueError, urllib.error.HTTPError) as e:
+        if isinstance(e, urllib.error.HTTPError) and "basic" not in str(e.headers.get("WWW-Authenticate")).lower():
+            raise
+        raise OSError("the device asks for basic auth; set 'type: digest' under web_server auth") from e
+
+
 def post(host, path):
     req = urllib.request.Request(f"http://{host}{path}", data=b"", method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with open_url(req, 5) as r:
             return r.status
     except Exception as e:  # noqa: BLE001 - only reported
         return str(e)
 
 
 def sse_lines(host):
-    with urllib.request.urlopen(f"http://{host}/events", timeout=60) as r:
+    with open_url(f"http://{host}/events", 60) as r:
         event = None
         for raw in r:
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -111,6 +134,10 @@ def sse_lines(host):
                 yield line[5:].lstrip()
 
 
+def is_error(msg):
+    return "Bad command" in msg or "FAILED" in msg or "ignored" in msg
+
+
 class Bus:
     """Live connection to the ESP: frames from the log stream, frames out via "CAN command"."""
 
@@ -118,9 +145,10 @@ class Bus:
         self.host, self.switch, self.command_name, self.keep_on = host, switch, command, keep_on
         self.q = queue.Queue()
         self.ready = threading.Event()
+        self.error = "timed out"
         threading.Thread(target=self._reader, daemon=True).start()
         if not self.ready.wait(10):
-            raise SystemExit(f"no event stream from http://{host}/events")
+            raise SystemExit(f"no event stream from http://{host}/events: {self.error}")
         status = post(host, "/switch/" + urllib.parse.quote(switch) + "/turn_on")
         if status != 200:
             raise SystemExit(f"could not turn on the '{switch}' switch: {status}")
@@ -129,7 +157,7 @@ class Bus:
     def _reader(self):
         while True:
             try:
-                with urllib.request.urlopen(f"http://{self.host}/events", timeout=60) as r:
+                with open_url(f"http://{self.host}/events", 60) as r:
                     event = None
                     for raw in r:
                         self.ready.set()
@@ -148,7 +176,11 @@ class Bus:
                             self.q.put(("frame", int(f.group(1), 16), f.group(2) == "R", f.group(4).split()))
                         else:
                             self.q.put(("msg", msg))
-            except Exception:  # noqa: BLE001 - reconnect
+            except urllib.error.HTTPError as e:
+                self.error = f"{e} (login needed or wrong? see --user)" if e.code == 401 else str(e)
+                time.sleep(1)
+            except Exception as e:  # noqa: BLE001 - reconnect
+                self.error = str(e)
                 time.sleep(1)
 
     def close(self):
@@ -178,7 +210,7 @@ class Bus:
         for item in self.events(seconds):
             if item[0] == "frame" and item[1] == can_id and not item[2]:
                 return item[3]
-            if item[0] == "msg" and ("Bad command" in item[1] or "FAILED" in item[1]):
+            if item[0] == "msg" and is_error(item[1]):
                 raise SystemExit(f"ESP: {item[1]}")
         return None
 
@@ -193,9 +225,13 @@ def parse_var(text, names):
     if text in by_name:
         return by_name[text]
     try:
-        return int(text, 16)
+        idx = int(text, 16)
     except ValueError:
         raise SystemExit(f"unknown variable '{text}' (give a hex index, or --vars for names)") from None
+    if not 0 <= idx <= 0xFFF:
+        # The index has 12 bits in the CAN ID; more would address something else
+        raise SystemExit(f"variable index {text} is out of range (0-FFF hex)")
+    return idx
 
 
 def to_int(data):
@@ -249,7 +285,9 @@ def cmd_write(args):
     bus = Bus(args.host, keep_on=args.keep_on)
     try:
         old = read_var(bus, idx, args.card)
-        size = args.len or (len(old) if old else None)
+        if old and args.len and args.len != len(old):
+            raise SystemExit(f"{idx:#06x} is {len(old)} byte(s), not {args.len}; nothing written")
+        size = len(old) if old else args.len
         if not size:
             raise SystemExit(f"{idx:#06x} did not answer a read; give --len to write anyway")
         if not -(1 << (8 * size - 1)) <= value < (1 << 8 * size):
@@ -261,7 +299,9 @@ def cmd_write(args):
             return
         rd, _ = var_ids(idx, args.card)
         bus.command(f"send {rd:08X} {payload.hex(' ').upper()}")
-        time.sleep(args.settle)
+        for item in bus.events(args.settle):
+            if item[0] == "msg" and is_error(item[1]):
+                raise SystemExit(f"not written, ESP: {item[1]}")
         print("now: " + fmt_var(idx, names, read_var(bus, idx, args.card)))
     finally:
         bus.close()
@@ -317,6 +357,8 @@ def cmd_scan(args):
         print(f"{len(out)} variables to {args.output}, {missing} without a reply")
 
 
+# "status" line without lost frames (-1 = the driver does not count them) and not bus-off
+STATUS_OK = re.compile(r"^status missed=(0|-1) overrun=(0|-1) bus_off=0 ")
 MEM_LINE = re.compile(r"^MEM ([0-9A-F]{8}) ([0-9A-F]+)$")
 MEM_DONE = re.compile(r"^MEM DONE ptr=([0-9A-F]+) len=(\d+) got=(\d+) end=(\d) missed=(-?\d+)$")
 SUFFIX_LINE = re.compile(r'^\s*REGO_CAN_SUFFIX:\s*"?([0-9A-Fa-f]+)"?\s*$', re.M)
@@ -341,7 +383,7 @@ def read_mem_chunk(bus, ptr, n, tries=3, timeout=10.0):
             elif m := MEM_DONE.match(item[1]):
                 done = m
                 break
-            elif item[1].startswith("Bad command") or "already running" in item[1]:
+            elif is_error(item[1]) or "already running" in item[1]:
                 raise SystemExit(f"ESP: {item[1]} (is can-sniffer.yaml up to date on the ESP?)")
         if done is None:
             problem = "no MEM DONE line"
@@ -410,7 +452,7 @@ def parse_table(data):
         if len(r) < DUMP_HDR_LEN + n:
             break
         name = r[DUMP_HDR_LEN:DUMP_HDR_LEN + n].rstrip(b"\0")
-        if not name or any(c < 0x20 or c > 0x7E for c in name):
+        if not re.fullmatch(rb"[A-Za-z0-9_ .+/-]+", name):  # it goes into a YAML file
             raise SystemExit(f"record at byte {pos} does not parse (lost data or a different format)")
         out.append((int.from_bytes(r[0:2], "big"), name.decode("ascii")))
         pos += DUMP_HDR_LEN + n
@@ -511,7 +553,7 @@ def record(args):
                     f = FRAME_RE.match(msg)
                     if not f:
                         out.write(json.dumps({"t": now, "type": "status", "msg": msg}) + "\n")
-                        if "missed=0 " not in msg and "missed=-1" not in msg:
+                        if not STATUS_OK.match(msg):
                             print(f"{rel:8.1f}s  {msg}", flush=True)
                         continue
                     can_id = int(f.group(1), 16)
@@ -666,7 +708,14 @@ def main():
     d.add_argument("b")
     d.add_argument("--ignore", help="regex of names to skip, e.g. 'TEMP|TIMER'")
     d.set_defaults(fn=cmd_diff)
+    for name, s in sub.choices.items():
+        if name not in ("mark", "report", "diff"):
+            s.add_argument("--user", default=os.environ.get("CANSNIFF_USER"), help="web_server auth user name")
     args = ap.parse_args()
+    if getattr(args, "user", None):
+        global AUTH
+        password = os.environ.get("CANSNIFF_PASSWORD")
+        AUTH = (args.user, getpass.getpass("web_server password: ") if password is None else password)
     args.fn(args)
 
 

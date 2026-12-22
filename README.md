@@ -12,7 +12,7 @@ ESPHome component for Rego 1000 heat pump controller, found in:
 * Set any heat pump variable, e.g. hysterisis, admin access, hot water eco/comfort mode
 
 ### Installation
-Make changes to secrets and CAN bus pins in rego1000.yaml, then install it on the ESP32 using
+Make changes to secrets (including `web_username` and `web_password`) and CAN bus pins in rego1000.yaml, then install it on the ESP32 using
 ```bash
 esphome run rego1000-<version>.yaml
 ```
@@ -91,7 +91,7 @@ a P1 electricity meter:
 * `ADDITIONAL_EFFECT_LIMITATION_COMPRESSOR` (0.1 kW) caps the heater while the compressor runs. Ours was 9.0 kW;
   3.0 kW limits it to the first step. `ADDITIONAL_TOTAL_EFFECT_PATRON` is the installed power.
 * `ADDITIONAL_BLOCKED` = 1 does not necessarily mean the menu setting `ADDITIONAL_USER_BLOCKED`. On our unit the
-  cause was `ADDITIONAL_BLOCK_HIGH_T2_TEMP` (max outdoor temperature for additional heat, 0.1 °C) set to -0.5 °C,
+  cause was `ADDITIONAL_BLOCK_HIGH_T2_TEMP` (max outdoor temperature for additional heat, whole °C) set to -5 °C,
   shown by `ADDITIONAL_BLOCK_HIGH_T2` = 1. After raising it the heater started once `ADDITIONAL_DELAY_TIME`
   (minutes) had passed.
 * `STATS_ELECTR_ADD_HEATING` / `STATS_ELECTR_ADD_DHW` count seconds.
@@ -171,6 +171,10 @@ python3 tools/cansniff.py write heatpump-logger.local ROOM_DIAL_RANGE 3 --vars r
 python3 tools/cansniff.py record heatpump-logger.local --vars rego1000-v3.14.0.yaml -o recordings/test.jsonl
 python3 tools/cansniff.py report recordings/test.jsonl --vars rego1000-v3.14.0.yaml
 ```
+
+If `web_server:` has `auth:` (it does in `rego1000.yaml`), add `--user <name>`; the password is asked for, or read from
+the environment variable `CANSNIFF_PASSWORD`. Without `auth:` anyone on your network can change the heat pump's
+settings and send any CAN frame, so set it, or leave the package out when you are not using it.
 
 Writes go straight to the controller, and some variables start actions rather than store a value
 (see `RESET_LARMINFO` above), so check what a variable does before writing it.
