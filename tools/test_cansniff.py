@@ -1,47 +1,23 @@
 #!/usr/bin/env python3
-"""Runs cansniff.py against a simulated ESP (web_server with digest auth). Standard library only, no hardware."""
-import hashlib
+"""Runs cansniff.py against a simulated ESP. Standard library only, no hardware."""
 import http.server
-import os
 import pathlib
 import queue
-import re
 import subprocess
 import sys
 import threading
 import urllib.parse
 
 TOOL = pathlib.Path(__file__).with_name("cansniff.py")
-USER, PASSWORD = "admin", "s3cret"
-
-
-def md5(s):
-    return hashlib.md5(s.encode()).hexdigest()
 
 
 class Esp(http.server.BaseHTTPRequestHandler):
-    clients, variables, sent, fail_tx, basic, seen = [], {}, [], False, False, []
+    clients, variables, sent, fail_tx = [], {}, [], False
 
     def log_message(self, *args):
         pass
 
-    def authorized(self):
-        p = dict((k, a or b) for k, a, b in
-                 re.findall(r'(\w+)=(?:"([^"]*)"|([^,\s]+))', self.headers.get("Authorization", "")))
-        if p.get("username") == USER and p.get("uri") == self.path:
-            ha1, ha2 = md5(f"{USER}:{p['realm']}:{PASSWORD}"), md5(f"{self.command}:{self.path}")
-            if p["response"] == md5(f"{ha1}:{p['nonce']}:{p['nc']}:{p['cnonce']}:{p['qop']}:{ha2}"):
-                return True
-        self.seen.append(self.headers.get("Authorization", ""))
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="x"' if self.basic else 'Digest realm="Login Required", qop="auth", nonce="abc", opaque="def"')
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-        return False
-
     def do_GET(self):
-        if not self.authorized():
-            return
         self.send_response(200)
         self.end_headers()
         q = queue.Queue()
@@ -54,8 +30,6 @@ class Esp(http.server.BaseHTTPRequestHandler):
                 return
 
     def do_POST(self):
-        if not self.authorized():
-            return
         url = urllib.parse.urlparse(self.path)
         text = urllib.parse.parse_qs(url.query).get("value", [""])[0]
         self.send_response(200)
@@ -86,9 +60,9 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     host = f"127.0.0.1:{server.server_port}"
 
-    def run(cmd, *args, password=PASSWORD):
-        r = subprocess.run([sys.executable, TOOL, cmd, host, *args, "--user", USER], capture_output=True, text=True,
-                           timeout=60, env={**os.environ, "CANSNIFF_PASSWORD": password})
+    def run(cmd, *args):
+        r = subprocess.run([sys.executable, TOOL, cmd, host, *args], capture_output=True, text=True,
+                           timeout=60)
         return r.returncode, r.stdout + r.stderr
 
     def check(name, ok, out):
@@ -98,9 +72,7 @@ def main():
 
     Esp.variables[0x00B] = ["F6"]
     rc, out = run("read", "0x000B")
-    check("read with digest auth", rc == 0 and "-10" in out, out)
-    rc, out = run("read", "0x000B", password="wrong")
-    check("wrong password is reported", rc != 0 and "401" in out, out)
+    check("read", rc == 0 and "-10" in out, out)
     rc, out = run("write", "0x000B", "50", "--yes")
     check("write", rc == 0 and Esp.sent == ["send 0402FFE0 32"], out)
     Esp.sent.clear()
@@ -113,10 +85,6 @@ def main():
     Esp.fail_tx = True
     rc, out = run("write", "0x000B", "60", "--yes")
     check("failed send is reported", rc != 0 and "not written" in out, out)
-    Esp.basic = True
-    Esp.seen.clear()
-    rc, out = run("read", "0x000B")
-    check("password is never sent as basic auth", rc != 0 and not any(Esp.seen) and "digest" in out, out)
 
 
 if __name__ == "__main__":

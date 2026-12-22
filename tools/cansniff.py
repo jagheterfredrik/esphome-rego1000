@@ -32,16 +32,12 @@ Standard library only.
   # (see README "Dumping the variable table")
   python3 tools/cansniff.py dump heatpump-logger.local --version 1.12.1
 
-If web_server has "auth:", add --user NAME (or set CANSNIFF_USER). The password is read from
-CANSNIFF_PASSWORD, or asked for.
-
 Reads are paced (--delay) so the controller is not flooded with requests.
 read/write/send/scan use the package's "CAN command" text entity and turn the sniffer
 on while they run. Writes go straight to the heat pump's controller: a wrong value can
 change how it runs, and some variables trigger actions (RESET_LARMINFO restarted ours).
 """
 import argparse
-import getpass
 import json
 import os
 import pathlib
@@ -50,7 +46,6 @@ import re
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
@@ -96,35 +91,17 @@ def ascii_of(data):
     return "".join(chr(c) if 32 <= c < 127 or 0xC0 <= c <= 0xFF else "." for c in b)
 
 
-AUTH = None  # (user, password) for web_server's auth, set in main()
-
-
-def open_url(req, timeout):
-    """urlopen that answers a Digest challenge. Not Basic: that would send the password in clear text to
-    whatever answers on the address. No shared state: the reader thread uses it too."""
-    if AUTH is None:
-        return urllib.request.urlopen(req, timeout=timeout)
-    mgr = urllib.request.HTTPPasswordMgrWithDefaultRealm()
-    mgr.add_password(None, req if isinstance(req, str) else req.full_url, *AUTH)
-    try:
-        return urllib.request.build_opener(urllib.request.HTTPDigestAuthHandler(mgr)).open(req, timeout=timeout)
-    except (ValueError, urllib.error.HTTPError) as e:
-        if isinstance(e, urllib.error.HTTPError) and "basic" not in str(e.headers.get("WWW-Authenticate")).lower():
-            raise
-        raise OSError("the device asks for basic auth; set 'type: digest' under web_server auth") from e
-
-
 def post(host, path):
     req = urllib.request.Request(f"http://{host}{path}", data=b"", method="POST")
     try:
-        with open_url(req, 5) as r:
+        with urllib.request.urlopen(req, timeout=5) as r:
             return r.status
     except Exception as e:  # noqa: BLE001 - only reported
         return str(e)
 
 
 def sse_lines(host):
-    with open_url(f"http://{host}/events", 60) as r:
+    with urllib.request.urlopen(f"http://{host}/events", timeout=60) as r:
         event = None
         for raw in r:
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -157,7 +134,7 @@ class Bus:
     def _reader(self):
         while True:
             try:
-                with open_url(f"http://{self.host}/events", 60) as r:
+                with urllib.request.urlopen(f"http://{self.host}/events", timeout=60) as r:
                     event = None
                     for raw in r:
                         self.ready.set()
@@ -176,9 +153,6 @@ class Bus:
                             self.q.put(("frame", int(f.group(1), 16), f.group(2) == "R", f.group(4).split()))
                         else:
                             self.q.put(("msg", msg))
-            except urllib.error.HTTPError as e:
-                self.error = f"{e} (login needed or wrong? see --user)" if e.code == 401 else str(e)
-                time.sleep(1)
             except Exception as e:  # noqa: BLE001 - reconnect
                 self.error = str(e)
                 time.sleep(1)
@@ -708,14 +682,7 @@ def main():
     d.add_argument("b")
     d.add_argument("--ignore", help="regex of names to skip, e.g. 'TEMP|TIMER'")
     d.set_defaults(fn=cmd_diff)
-    for name, s in sub.choices.items():
-        if name not in ("mark", "report", "diff"):
-            s.add_argument("--user", default=os.environ.get("CANSNIFF_USER"), help="web_server auth user name")
     args = ap.parse_args()
-    if getattr(args, "user", None):
-        global AUTH
-        password = os.environ.get("CANSNIFF_PASSWORD")
-        AUTH = (args.user, getpass.getpass("web_server password: ") if password is None else password)
     args.fn(args)
 
 

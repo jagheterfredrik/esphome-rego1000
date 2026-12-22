@@ -12,7 +12,7 @@ ESPHome component for Rego 1000 heat pump controller, found in:
 * Set any heat pump variable, e.g. hysterisis, admin access, hot water eco/comfort mode
 
 ### Installation
-Make changes to secrets (including `web_username` and `web_password`) and CAN bus pins in rego1000.yaml, then install it on the ESP32 using
+Make changes to secrets and CAN bus pins in rego1000.yaml, then install it on the ESP32 using
 ```bash
 esphome run rego1000-<version>.yaml
 ```
@@ -171,10 +171,6 @@ python3 tools/cansniff.py write heatpump-logger.local ROOM_DIAL_RANGE 3 --vars r
 python3 tools/cansniff.py record heatpump-logger.local --vars rego1000-v3.14.0.yaml -o recordings/test.jsonl
 python3 tools/cansniff.py report recordings/test.jsonl --vars rego1000-v3.14.0.yaml
 ```
-
-If `web_server:` has `auth:` (it does in `rego1000.yaml`), add `--user <name>`; the password is asked for, or read from
-the environment variable `CANSNIFF_PASSWORD`. Without `auth:` anyone on your network can change the heat pump's
-settings and send any CAN frame, so set it, or leave the package out when you are not using it.
 
 Writes go straight to the controller, and some variables start actions rather than store a value
 (see `RESET_LARMINFO` above), so check what a variable does before writing it.

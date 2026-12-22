@@ -40,13 +40,7 @@ external_components:
 packages:
   can_sniffer: !include can-sniffer.yaml
 
-# Everything on this page can change the heat pump's settings (and CAN command sends any frame), so ask for a login.
-# tools/cansniff.py: --user <name>, password from CANSNIFF_PASSWORD or a prompt.
 web_server:
-  auth:
-    type: digest
-    username: !secret web_username
-    password: !secret web_password
 
 canbus:
   - platform: esp32_can
