@@ -20,6 +20,11 @@ logger:
 api:
   encryption:
     key: !secret api_encryption_key
+  actions:
+    # Sets the controller clock from Home Assistant's time, see rego1000_clock below
+    - action: sync_clock
+      then:
+        - lambda: id(controller_clock).sync();
 
 # The OTA configuration was changed in esphome 2024.06.
 # For earlier releases the '- platform: esphome' should not be included
@@ -252,46 +257,31 @@ number:
   max_value: 4
   step: 1
   poll_interval: 5min
-# Controller clock. Ours had drifted 9.5 h, which shifts every timed program;
-# writing these numbers (e.g. from a daily Home Assistant automation) sets it.
-- platform: rego1000
-  name: Clock hour
-  rego_variable: $DATE_HOUR
-  min_value: 0
-  max_value: 23
-  step: 1
-  poll_interval: 60s
-  entity_category: config
-- platform: rego1000
-  name: Clock minute
-  rego_variable: $DATE_MIN
-  min_value: 0
-  max_value: 59
-  step: 1
-  poll_interval: 60s
-  entity_category: config
-- platform: rego1000
-  name: Clock day
-  rego_variable: $DATE_DAY
-  min_value: 1
-  max_value: 31
-  step: 1
-  poll_interval: 10min
-  entity_category: config
-- platform: rego1000
-  name: Clock day of week
-  rego_variable: $DATE_DAY_OF_WEEK
-  min_value: 1
-  max_value: 7
-  step: 1
-  poll_interval: 10min
-  entity_category: config
 - platform: rego1000
   name: Room dial range
   rego_variable: $ROOM_DIAL_RANGE
   min_value: 0
   max_value: 6
   step: 1
+
+# Home Assistant's time and time zone, for the controller clock below
+time:
+  - platform: homeassistant
+    id: ha_time
+
+# Controller clock, which all timed programs run on (ours had drifted 9.5 h). The sync_clock action under
+# api: sets it if it is off by more than the threshold; it is not read or written otherwise.
+rego1000_clock:
+  id: controller_clock
+  time_id: ha_time
+  threshold: 60s
+  rego_year_variable: $DATE_YEAR
+  rego_month_variable: $DATE_MONTH
+  rego_day_variable: $DATE_DAY
+  rego_day_of_week_variable: $DATE_DAY_OF_WEEK
+  rego_hour_variable: $DATE_HOUR
+  rego_minute_variable: $DATE_MIN
+  rego_second_variable: $DATE_SEC
 
 switch:
 - platform: rego1000

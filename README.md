@@ -108,8 +108,22 @@ The example config also shows how to control things that are normally set on the
   `XDHW_WEEKPROGRAM_DAY` (0 = off, 1 = Monday ... 7 = Sunday) and `XDHW_WEEKPROGRAM_HOUR` schedule the weekly run,
   `XDHW_WEEKPROGRAM_WEEK` makes it run only every N weeks (stop temperature in `XDHW_WEEKPROGRAM_STOP_TEMP`, 0.1 °C). `ADDITIONAL_ALLOW_XDHW` must be on for the
   electric heater to help reach 60-65 °C; with it off our tank never got above ~47 °C.
-* **Clock**: `DATE_YEAR/MONTH/DAY/DAY_OF_WEEK/HOUR/MIN` are writable. The controller clock can drift a lot
-  (ours was 9.5 h behind), which shifts every timed program, so syncing it daily from Home Assistant is worth it.
+* **Clock**: the controller clock can drift a lot (ours was 9.5 h behind), which shifts every timed program.
+  The `sync_clock` action (`esphome.<device name>_sync_clock` in Home Assistant) sets it from Home Assistant's time.
+  It reads the clock first, writes only if the clock is off by more than `threshold` (60 s) or has the wrong day of
+  week, and logs what it did. There is no entity, so nothing is polled or recorded. Call it from an automation, e.g.
+  every Sunday at 04:00, which also covers daylight saving time changes in the EU and the US:
+  ```yaml
+  triggers:
+    - trigger: time
+      at: "04:00:00"
+      weekday: sun
+  actions:
+    - action: esphome.heatpump_logger_sync_clock
+  ```
+  If the clock ends up whole hours off, set `timezone:` under `time:`.
+  The variables are one byte each: `DATE_YEAR` has two digits and `DATE_DAY_OF_WEEK` is 1 = Monday ... 7 = Sunday.
+  On v1.12.1 `DATE_MIN` and `DATE_SEC` could be written without admin access.
 
 Other output broadcasts seen on our unit (`0x000XX${REGO_CAN_SUFFIX}`, one byte, every ~20 s):
 `0x28` heat carrier pump, `0x2C` heat fluid pump, `0x38` three-way valve, `0x3C` additional heat,
